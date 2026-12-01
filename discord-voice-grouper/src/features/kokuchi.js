@@ -1,3 +1,14 @@
+import {
+  AUTO_KOKUCHI_START_CHECK_TYPE,
+  buildAutoKokuchiAdminNotice,
+  buildAutoKokuchiFailureMessage,
+  classifyAutoKokuchiStart,
+  formatAutoKokuchiMessage,
+  getAutoKokuchiWeekdayChar,
+  getNextAutoKokuchiAnnouncementAt,
+  isWithinAutoKokuchiWindow,
+} from "../auto-kokuchi-utils.js";
+
 export function createKokuchiFeature(dependencies) {
   const {
     ActionRowBuilder,
@@ -60,7 +71,14 @@ export function createKokuchiFeature(dependencies) {
         saveGuildSettingsWithCurrent,
         sendOperationalLog,
         transitionKokuchiGatheringReminder,
-        transitionKokuchiTimedAction
+        transitionKokuchiTimedAction,
+        scheduleAction,
+        claimAction,
+        finishAction,
+        failAction,
+        getPendingActions,
+        runAutoSplitVoice,
+        resolveAutoAssociatedTextChannel
   } = dependencies;
 
   async function handleKokuchi(interaction) {
@@ -1977,6 +1995,19 @@ export function createKokuchiFeature(dependencies) {
     await scheduleKokuchiPreNotice(guild, savedSettings);
     await scheduleGatheringVcUnlock(guild, savedSettings);
     await scheduleKokuchiGatheringReminder(guild, savedSettings);
+    // Recurring automation (spec §5.3): only publications that belong to an
+    // auto-created reservation get a start-of-event headcount check. Manual
+    // /kokuchi publications keep their fully manual flow.
+    if (kokuchiEventId) {
+      const sourceReservation = await KokuchiReservation.findOne({ guildId: guild.id, reservationId: kokuchiEventId }).lean().catch(() => null);
+      if (sourceReservation?.source === "auto") {
+        await scheduleAutoKokuchiStartCheck(guild, {
+          eventId: kokuchiEventId,
+          eventRevision: kokuchiEventRevision ?? sourceReservation.lifecycleRevision ?? 0,
+          eventAt: resolvedEventAt,
+        }).catch((error) => logRecoverableError("Failed to schedule auto kokuchi start check", error));
+      }
+    }
     return { settings: savedSettings, postedMessage };
     } catch (error) {
       error.kokuchiPublicationAttempted = publicationAttempted;
@@ -2066,6 +2097,12 @@ export function createKokuchiFeature(dependencies) {
           { _id: reservation._id, reminderStatus: "processing" },
           { $set: { reminderStatus: "canceled" }, $unset: { reminderProcessingAt: 1 } },
         );
+        return;
+      }
+      if (reservation.source === "auto") {
+        // Spec §5.2: for auto reservations the 30-minute reminder becomes the
+        // admin pre-notice (admin channel + admin role + cancel button).
+        await sendAutoKokuchiAdminNotice(guildId, reservation, expectedRevision);
         return;
       }
       const channel = await client.channels.fetch(reservation.commandChannelId).catch(() => null);
@@ -2408,7 +2445,15 @@ export function createKokuchiFeature(dependencies) {
       await interaction.followUp({ content: "この告知予約は見つかりません。", flags: MessageFlags.Ephemeral });
       return;
     }
-    const permitted = reservation.commandUserId === interaction.user.id || interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild);
+    let permitted = reservation.commandUserId === interaction.user.id || interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild);
+    if (!permitted && reservation.source === "auto") {
+      // Spec §5.2: an auto reservation is "booked" by the bot itself, so the
+      // configured admin role must be able to cancel it. Manual reservations
+      // keep the original rule unchanged.
+      const autoSettings = await getGuildSettings(interaction.guildId).catch(() => null);
+      const adminRoleId = autoSettings?.autoKokuchiAdminRoleId ?? null;
+      if (adminRoleId && interaction.member?.roles?.cache?.has?.(adminRoleId)) permitted = true;
+    }
     if (!permitted) {
       await interaction.followUp({ content: "この告知予約をキャンセルする権限がありません。", flags: MessageFlags.Ephemeral });
       return;
@@ -2867,6 +2912,542 @@ export function createKokuchiFeature(dependencies) {
   }
   
 
+  // ---------------------------------------------------------------------------
+  // Recurring automation (/kokuchi -> /splitvc), spec §5. Everything below is
+  // additive: manual reservations (source !== "auto") never enter these paths.
+  // ---------------------------------------------------------------------------
+
+  const autoStartCheckTimers = new Map();
+  const autoManualSkipNotices = new Set();
+
+  function resolveAutoAdminChannelId(settings) {
+    return settings?.autoKokuchiAdminChannelId ?? settings?.logChannelId ?? null;
+  }
+
+  async function ensureAutoKokuchiReservation(guild, now = new Date()) {
+    if (!guild?.id) return { action: "skipped", reason: "no_guild" };
+    const settings = await getGuildSettings(guild.id);
+    if (settings?.autoKokuchiEnabled !== true) return { action: "skipped", reason: "disabled" };
+    if (!settings.autoKokuchiDays?.length || !settings.autoKokuchiAnnounceTime
+      || !settings.kokuchiAnnouncementChannelId || !settings.kokuchiOverviewChannelId
+      || !settings.gatheringVoiceChannelId) {
+      return { action: "skipped", reason: "config_incomplete" };
+    }
+    const announcementAt = getNextAutoKokuchiAnnouncementAt({
+      days: settings.autoKokuchiDays,
+      announceTime: settings.autoKokuchiAnnounceTime,
+      now,
+    });
+    if (!announcementAt || !isWithinAutoKokuchiWindow(announcementAt, now)) {
+      return { action: "skipped", reason: "outside_window" };
+    }
+    const active = await KokuchiReservation.findOne({
+      guildId: guild.id,
+      status: { $in: ["pending", "processing"] },
+    }).lean();
+    if (active) {
+      if (active.source === "auto") {
+        // Re-arm timers (startup / hourly check) without recreating anything.
+        await scheduleKokuchiReservation(guild, active);
+        return { action: "exists", reservation: active };
+      }
+      // A manual reservation wins. Notify once per manual reservation.
+      const noticeKey = `${guild.id}:${active.reservationId}`;
+      if (!autoManualSkipNotices.has(noticeKey)) {
+        autoManualSkipNotices.add(noticeKey);
+        await sendOperationalLog({
+          guild,
+          settings,
+          fallbackChannel: null,
+          content: `定期イベント自動化: 手動の告知予約（${active.reservationId}）があるため、自動予約の作成をスキップしました。`,
+        }).catch((error) => logRecoverableError("Failed to log auto kokuchi manual-reservation skip", error));
+      }
+      return { action: "skipped", reason: "manual_reservation_exists" };
+    }
+    if (hasActiveKokuchiEvent(settings)) return { action: "skipped", reason: "active_event" };
+
+    const sendChannel = await guild.channels.fetch(settings.kokuchiAnnouncementChannelId).catch(() => null);
+    const overviewChannel = await guild.channels.fetch(settings.kokuchiOverviewChannelId).catch(() => null);
+    if (!sendChannel?.send || !overviewChannel?.send) return { action: "skipped", reason: "channel_unavailable" };
+
+    const weekday = getAutoKokuchiWeekdayChar(announcementAt);
+    const eventTime = normalizeKokuchiEventTime(settings.kokuchiEventTime) ?? "21:00";
+    const eventAt = getNextKokuchiEventAt({ weekday, eventTime, now: announcementAt });
+    if (!eventAt) return { action: "skipped", reason: "event_time_unresolved" };
+    const jstHour = new Date(announcementAt.getTime() + 9 * 60 * 60 * 1000).getUTCHours();
+    const eventDate = getKokuchiEventDate(announcementAt, jstHour);
+    const reservationId = createSessionId();
+    const reminderStatus = announcementAt.getTime() - now.getTime() < 30 * 60 * 1000 ? "skipped" : "pending";
+    let reservation;
+    try {
+      reservation = await KokuchiReservation.create({
+        guildId: guild.id,
+        reservationId,
+        source: "auto",
+        weekday,
+        displayHour: jstHour,
+        scheduledAt: announcementAt,
+        eventDate,
+        eventAt,
+        activeKey: guild.id,
+        publicationKey: `${guild.id}:${eventDate}`,
+        commandUserId: client.user.id,
+        commandChannelId: resolveAutoAdminChannelId(settings) ?? sendChannel.id,
+        targetChannelId: sendChannel.id,
+        overviewChannelId: overviewChannel.id,
+        kokuchiStatus: "scheduled",
+        gatheringVcRestoreEventId: reservationId,
+        gatheringVcRestoreStatus: "not_required",
+        gatheringVcRestorePending: false,
+        reminderStatus,
+      });
+    } catch (error) {
+      if (error?.code === 11000) return { action: "skipped", reason: "duplicate" };
+      throw error;
+    }
+    const reservationObject = typeof reservation.toObject === "function" ? reservation.toObject() : reservation;
+    await scheduleKokuchiReservation(guild, reservationObject);
+    await sendOperationalLog({
+      guild,
+      settings,
+      fallbackChannel: null,
+      content: `定期イベント自動化: 次回の告知予約を作成しました（告知: ${announcementAt.toISOString()} / 開催: ${eventAt.toISOString()}）。`,
+    }).catch((error) => logRecoverableError("Failed to log auto kokuchi reservation creation", error));
+    return { action: "created", reservation: reservationObject };
+  }
+
+  async function cancelAutoKokuchiReservation(guild, reservation) {
+    const reminderStatus = getKokuchiReminderStatusOnCancel(reservation.reminderStatus);
+    const canceled = await KokuchiReservation.findOneAndUpdate(
+      { _id: reservation._id, status: "pending" },
+      {
+        $set: {
+          status: "canceling",
+          kokuchiStatus: "canceling",
+          cancelRequested: true,
+          cancellationStartedAt: new Date(),
+          cancellationError: null,
+          ...(reminderStatus === reservation.reminderStatus ? {} : { reminderStatus }),
+        },
+        $inc: { lifecycleRevision: 1 },
+      },
+      { returnDocument: "after", lean: true },
+    );
+    if (!canceled) return false;
+    clearAutoStartCheckTimer(canceled.reservationId);
+    await completeKokuchiCancellation({ reservation: canceled, guild });
+    return true;
+  }
+
+  // Spec §5.6: settings saves are reflected onto an unpublished auto
+  // reservation immediately instead of waiting for the hourly check.
+  async function syncAutoKokuchiReservation(guild, previousSettings, nextSettings) {
+    if (!guild?.id) return { action: "none" };
+    const active = await KokuchiReservation.findOne({
+      guildId: guild.id,
+      status: "pending",
+      source: "auto",
+    }).lean();
+    if (!active) {
+      if (nextSettings?.autoKokuchiEnabled === true) {
+        const ensured = await ensureAutoKokuchiReservation(guild);
+        return { action: ensured.action === "created" ? "created" : "none" };
+      }
+      return { action: "none" };
+    }
+    if (nextSettings?.autoKokuchiEnabled !== true) {
+      await cancelAutoKokuchiReservation(guild, active);
+      await sendOperationalLog({
+        guild,
+        settings: nextSettings,
+        fallbackChannel: null,
+        content: "定期イベント自動化: 無効化に伴い、作成済みの自動予約をキャンセルしました。",
+      }).catch((error) => logRecoverableError("Failed to log auto kokuchi disable sync", error));
+      return { action: "canceled" };
+    }
+    const scheduleChanged = JSON.stringify(previousSettings?.autoKokuchiDays ?? []) !== JSON.stringify(nextSettings?.autoKokuchiDays ?? [])
+      || (previousSettings?.autoKokuchiAnnounceTime ?? null) !== (nextSettings?.autoKokuchiAnnounceTime ?? null);
+    if (scheduleChanged) {
+      const nextAt = getNextAutoKokuchiAnnouncementAt({
+        days: nextSettings.autoKokuchiDays ?? [],
+        announceTime: nextSettings.autoKokuchiAnnounceTime,
+        now: new Date(),
+      });
+      if (nextAt && nextAt.getTime() === new Date(active.scheduledAt).getTime()) return { action: "none" };
+      await cancelAutoKokuchiReservation(guild, active);
+      if (nextAt && isWithinAutoKokuchiWindow(nextAt, new Date())) {
+        const ensured = await ensureAutoKokuchiReservation(guild);
+        return { action: ensured.action === "created" ? "recreated" : "removed" };
+      }
+      return { action: "removed" };
+    }
+    // event_time lives in /setting kokuchi; keep an unpublished auto
+    // reservation's eventAt in step with it.
+    if ((previousSettings?.kokuchiEventTime ?? null) !== (nextSettings?.kokuchiEventTime ?? null)) {
+      const eventAt = getNextKokuchiEventAt({
+        weekday: active.weekday,
+        eventTime: normalizeKokuchiEventTime(nextSettings?.kokuchiEventTime) ?? "21:00",
+        now: new Date(active.scheduledAt),
+      });
+      if (eventAt && eventAt.getTime() !== new Date(active.eventAt).getTime()) {
+        await KokuchiReservation.updateOne({ _id: active._id, status: "pending" }, { $set: { eventAt } });
+      }
+    }
+    return { action: "none" };
+  }
+
+  // Spec §5.2: admin pre-notice, sent in place of the reservation reminder
+  // for auto reservations. The reservation is already claimed
+  // (reminderStatus: "processing") by sendKokuchiReservationReminder.
+  async function sendAutoKokuchiAdminNotice(guildId, reservation, expectedRevision) {
+    const markReminder = async (status) => {
+      await KokuchiReservation.updateOne(
+        { _id: reservation._id, status: "pending", reminderStatus: "processing", lifecycleRevision: expectedRevision, cancelRequested: { $ne: true } },
+        { $set: { reminderStatus: status }, $unset: { reminderProcessingAt: 1 } },
+      );
+    };
+    try {
+      const settings = await getGuildSettings(guildId);
+      const guild = client.guilds.cache.get(guildId) ?? await client.guilds.fetch(guildId).catch(() => null);
+      const channelId = resolveAutoAdminChannelId(settings);
+      const roleId = settings?.autoKokuchiAdminRoleId ?? null;
+      if (!channelId) {
+        // No admin channel and no log channel: nowhere to send. Log only.
+        console.error(`Auto kokuchi admin notice skipped for guild ${guildId}: no admin/log channel configured`);
+        await markReminder("skipped");
+        return;
+      }
+      const channel = await client.channels.fetch(channelId).catch(() => null);
+      if (!channel?.send) throw new Error("Auto kokuchi admin notice channel is unavailable");
+      const message = await channel.send({
+        content: `${roleId ? `<@&${roleId}> ` : ""}${buildAutoKokuchiAdminNotice({ eventAt: reservation.eventAt })}`,
+        components: [new ActionRowBuilder().addComponents(
+          new ButtonBuilder().setCustomId(`${KOKUCHI_RESERVATION_CANCEL_CUSTOM_ID}:${reservation.reservationId}`).setLabel("送信をキャンセル").setStyle(ButtonStyle.Danger),
+        )],
+        allowedMentions: { roles: roleId ? [roleId] : [] },
+      });
+      const afterDiscord = await getKokuchiActionGuard({ guildId, eventId: reservation.reservationId, expectedRevision });
+      const current = await KokuchiReservation.findOne({
+        _id: reservation._id,
+        status: "pending",
+        reminderStatus: "processing",
+        lifecycleRevision: expectedRevision,
+        cancelRequested: { $ne: true },
+      }).lean();
+      if (!afterDiscord.valid || !current) {
+        if (message?.delete) await message.delete().catch((error) => logRecoverableError("Failed to compensate auto kokuchi admin notice after cancellation", error));
+        await KokuchiReservation.updateOne(
+          { _id: reservation._id, reminderStatus: "processing" },
+          { $set: { reminderStatus: "canceled" }, $unset: { reminderProcessingAt: 1 } },
+        );
+        return;
+      }
+      await markReminder("sent");
+      void guild;
+    } catch (error) {
+      // No automatic retry (duplicate-prevention policy, spec §5.2).
+      await markReminder("failed").catch(() => null);
+      await sendOperationalLog({
+        guild: client.guilds.cache.get(guildId) ?? null,
+        settings: await getGuildSettings(guildId).catch(() => null),
+        fallbackChannel: null,
+        content: `定期イベント自動化: 管理者予告の送信に失敗しました（予約ID: ${reservation.reservationId}）。告知本体は予定どおり送信されます。`,
+      }).catch((logError) => logRecoverableError("Failed to log auto kokuchi admin notice failure", logError));
+      console.error("Auto kokuchi admin notice failed:", error);
+    }
+  }
+
+  function autoStartCheckActionKey(guildId, eventId) {
+    return `kokuchi-auto-start-check:${guildId}:${eventId}`;
+  }
+
+  function clearAutoStartCheckTimer(eventId) {
+    const timer = autoStartCheckTimers.get(eventId);
+    if (timer) clearTimeout(timer);
+    autoStartCheckTimers.delete(eventId);
+  }
+
+  // Spec §5.3: registered when an auto reservation's kokuchi is published.
+  async function scheduleAutoKokuchiStartCheck(guild, { eventId, eventRevision = 0, eventAt }) {
+    if (typeof scheduleAction !== "function") return null;
+    const actionKey = autoStartCheckActionKey(guild.id, eventId);
+    const action = await scheduleAction({
+      actionKey,
+      guildId: guild.id,
+      type: AUTO_KOKUCHI_START_CHECK_TYPE,
+      executeAt: new Date(eventAt),
+      payload: { kokuchiEventId: eventId, kokuchiEventRevision: eventRevision },
+    });
+    armAutoStartCheckTimer(guild.id, action);
+    return action;
+  }
+
+  function armAutoStartCheckTimer(guildId, action) {
+    if (!action?.actionKey || action.status !== "pending") return;
+    const eventId = action.payload?.kokuchiEventId;
+    if (!eventId) return;
+    clearAutoStartCheckTimer(eventId);
+    const delay = Math.max(0, new Date(action.executeAt).getTime() - Date.now());
+    const timer = setTimeout(() => {
+      autoStartCheckTimers.delete(eventId);
+      void executeAutoKokuchiStartCheck(action.actionKey)
+        .catch((error) => console.error("Auto kokuchi start check failed:", error))
+        .finally(() => requestOperationalStatusRefresh(guildId, "kokuchi-auto-start-check"));
+    }, delay);
+    autoStartCheckTimers.set(eventId, timer);
+  }
+
+  async function restoreAutoKokuchiStartChecks() {
+    if (typeof getPendingActions !== "function") return;
+    const actions = await getPendingActions();
+    for (const action of actions) {
+      if (action.type === AUTO_KOKUCHI_START_CHECK_TYPE) armAutoStartCheckTimer(action.guildId, action);
+    }
+  }
+
+  // Spec §5.5 step 6: no-show close guard. Unlike canCloseGatheringVcAfterSplit
+  // there is no split session; identity/revision/open-state/snapshot checks
+  // mirror the split path so the saved restore state has the same shape.
+  function canCloseGatheringVcForAutoNoShow({ eventId, settings = null, event = null, targetChannelId = null, guildId = null, expectedRevision = null } = {}) {
+    const eventStatus = normalizeKokuchiStatus(event?.kokuchiStatus ?? event?.status);
+    const restoreStatus = normalizeGatheringVcRestoreStatus(event ?? {});
+    const snapshot = event?.gatheringVcPermissionBeforeOpen;
+    return Boolean(
+      eventId
+      && settings?.kokuchiEventId === eventId
+      && settings?.gatheringVcStateEventId === eventId
+      && event
+      && event.reservationId === eventId
+      && ["scheduled", "running", "completed"].includes(eventStatus)
+      && event.gatheringVcUnlockState === "opened"
+      && event.gatheringVcOpenedAt
+      && isGatheringVcPermissionSnapshotValid(snapshot, { channelId: targetChannelId, guildId })
+      && isGatheringVcRestoreOwnedByEvent(event, eventId)
+      && event.gatheringVcUnlockChannelId === targetChannelId
+      && event.gatheringVcRestorePending !== true
+      && restoreStatus === "not_required"
+      && (expectedRevision === null || expectedRevision === undefined || Number(event.lifecycleRevision ?? 0) === Number(expectedRevision)),
+    );
+  }
+
+  async function closeGatheringVcForAutoNoShow(guild, { eventId, expectedRevision = null } = {}) {
+    const settings = await getGuildSettings(guild.id).catch(() => null);
+    if (!settings || settings.kokuchiEventId !== eventId) return false;
+    const event = await KokuchiReservation.findOne({ guildId: guild.id, reservationId: eventId }).lean();
+    const channelId = event?.gatheringVcUnlockChannelId;
+    const targetChannel = channelId ? await guild.channels.fetch(channelId).catch(() => null) : null;
+    if (!targetChannel?.isVoiceBased?.()
+      || !canCloseGatheringVcForAutoNoShow({ eventId, settings, event, targetChannelId: targetChannel.id, guildId: guild.id, expectedRevision })) {
+      return false;
+    }
+    clearGatheringVcUnlockTimer(guild.id);
+    const closingAt = new Date();
+    const closing = await KokuchiReservation.findOneAndUpdate(
+      {
+        _id: event._id,
+        reservationId: eventId,
+        gatheringVcUnlockState: "opened",
+        gatheringVcRestorePending: false,
+        gatheringVcRestoreStatus: "not_required",
+        cancelRequested: { $ne: true },
+        status: { $nin: ["canceling", "cancel_partial", "canceled"] },
+        kokuchiStatus: { $nin: ["canceling", "canceled"] },
+      },
+      {
+        $set: {
+          gatheringVcUnlockState: "closing",
+          gatheringVcClosingAt: closingAt,
+          gatheringVcRestorePending: true,
+          gatheringVcRestorePendingAt: closingAt,
+          gatheringVcRestoreEventId: eventId,
+          gatheringVcRestoreEventRevision: event.lifecycleRevision ?? 0,
+          gatheringVcRestoreStatus: "pending",
+          gatheringVcRestoreFailureCode: null,
+          gatheringVcRestoreLastError: null,
+          gatheringVcRestoreNextRetryAt: null,
+        },
+        $unset: { cleanupAt: 1 },
+      },
+      { returnDocument: "after", lean: true },
+    );
+    if (!closing || (closing.matchedCount !== undefined && closing.matchedCount !== 1)) return false;
+    const closed = await setGatheringVcConnectPermission({
+      guild,
+      settings: { ...settings, gatheringVcUnlockChannelId: channelId },
+      event: closing,
+      canConnect: false,
+      captureSnapshot: false,
+      expectedEventRevision: closing.lifecycleRevision ?? null,
+      reason: "定期イベント不成立に伴う集合VCの閲覧・接続停止",
+    });
+    if (!closed) {
+      await KokuchiReservation.updateOne(
+        { _id: closing._id, reservationId: eventId, gatheringVcUnlockState: "closing", gatheringVcRestoreStatus: "pending" },
+        {
+          $set: {
+            gatheringVcUnlockState: "opened",
+            gatheringVcRestorePending: false,
+            gatheringVcRestorePendingAt: null,
+            gatheringVcRestoreStatus: "not_required",
+            gatheringVcRestoreFailureCode: null,
+            gatheringVcRestoreLastError: null,
+            gatheringVcRestoreNextRetryAt: null,
+          },
+          $unset: { gatheringVcClosingAt: 1 },
+        },
+      ).catch((error) => logRecoverableError("Failed to roll back auto no-show gathering VC closing", error));
+      return false;
+    }
+    const now = new Date();
+    const finalized = await KokuchiReservation.updateOne(
+      { _id: closing._id, reservationId: eventId, gatheringVcUnlockState: "closing", gatheringVcRestoreStatus: "pending" },
+      {
+        $set: {
+          gatheringVcUnlockState: "closed",
+          gatheringVcClosedAt: now,
+          gatheringVcRestorePending: true,
+          gatheringVcRestorePendingAt: now,
+          gatheringVcRestoreEventId: eventId,
+          gatheringVcRestoreEventRevision: closing.lifecycleRevision ?? 0,
+          gatheringVcRestoreStatus: "pending",
+          gatheringVcRestoreFailureCode: null,
+          gatheringVcRestoreLastError: null,
+          gatheringVcRestoreNextRetryAt: null,
+        },
+        $unset: { cleanupAt: 1, gatheringVcClosingAt: 1 },
+      },
+    );
+    if (finalized.matchedCount !== 1) {
+      await compensateGatheringVcCloseAfterPersistenceMismatch(guild, settings, eventId).catch((error) => {
+        logRecoverableError("Failed to compensate auto no-show gathering VC close", error);
+      });
+      return false;
+    }
+    await patchGuildSettingsForKokuchiEvent({
+      guildId: guild.id,
+      kokuchiEventId: eventId,
+      set: {
+        gatheringVcUnlockState: "closed",
+        gatheringVcRestorePending: true,
+        gatheringVcRestorePendingAt: now.toISOString(),
+        gatheringVcRestoreStatus: "pending",
+        gatheringVcRestoreFailureCode: null,
+        gatheringVcRestoreNextRetryAt: null,
+        gatheringVcRestoreLastError: null,
+      },
+    }).catch((error) => logRecoverableError("Auto no-show gathering VC close settings mirror update failed", error));
+    return true;
+  }
+
+  // Spec §5.4 / §5.5: the start-of-event headcount check.
+  async function executeAutoKokuchiStartCheck(actionKey) {
+    if (typeof claimAction !== "function") return;
+    const claimed = await claimAction(actionKey);
+    if (!claimed) return;
+    const guildId = claimed.guildId;
+    const eventId = claimed.payload?.kokuchiEventId ?? null;
+    const expectedRevision = claimed.payload?.kokuchiEventRevision ?? null;
+    try {
+      const guild = client.guilds.cache.get(guildId) ?? await client.guilds.fetch(guildId).catch(() => null);
+      if (!guild || !eventId) {
+        await finishAction(actionKey, "canceled", "Guild or kokuchi event unavailable for auto start check");
+        return;
+      }
+      const guard = await getKokuchiActionGuard({ guildId, eventId, expectedRevision });
+      if (!guard.valid) {
+        await finishAction(actionKey, "canceled", "Kokuchi event was canceled or its lifecycle revision changed");
+        return;
+      }
+      const settings = await getGuildSettings(guildId);
+      const event = await KokuchiReservation.findOne({ guildId, reservationId: eventId }).lean();
+      const eventAt = event?.eventAt ?? claimed.executeAt;
+      const gatheringChannelId = resolveKokuchiGatheringVoiceChannelId(settings, settings);
+      const gatheringChannel = gatheringChannelId ? await guild.channels.fetch(gatheringChannelId).catch(() => null) : null;
+      if (!gatheringChannel?.isVoiceBased?.()) {
+        await failAction(actionKey, "Gathering voice channel is unavailable");
+        await sendOperationalLog({ guild, settings, fallbackChannel: null, content: `定期イベント自動化: 集合VCを取得できず、開催時刻の人数判定をスキップしました（イベントID: ${eventId}）。` }).catch(() => null);
+        return;
+      }
+      const members = [...gatheringChannel.members.values()].filter((member) => !member.user.bot);
+      const branch = classifyAutoKokuchiStart(members.length);
+      // Resolve the text channel attached to the gathering VC, falling back
+      // to the kokuchi announcement channel (spec §5.4 step 3).
+      let textChannel = typeof resolveAutoAssociatedTextChannel === "function"
+        ? await resolveAutoAssociatedTextChannel(guild, gatheringChannel, settings).catch(() => null)
+        : null;
+      if (!textChannel?.send) {
+        const fallbackId = getKokuchiAnnouncementChannelId(settings);
+        textChannel = fallbackId ? await guild.channels.fetch(fallbackId).catch(() => null) : null;
+      }
+
+      if (branch === "failure") {
+        const content = buildAutoKokuchiFailureMessage(settings?.autoKokuchiFailureMessage ?? "本日の定期イベントは、集合VCに集まった人数が2人未満のため不成立となりました。", { eventAt, members });
+        if (textChannel?.send) {
+          await textChannel.send({ content, allowedMentions: { users: members.map((member) => member.id) } });
+        }
+        // NOTE: members are never force-disconnected (spec §5.5 step 4). The
+        // mention above is how the remaining member learns of the outcome.
+        const closed = await closeGatheringVcForAutoNoShow(guild, { eventId, expectedRevision: guard.revision ?? expectedRevision });
+        await sendOperationalLog({
+          guild,
+          settings,
+          fallbackChannel: null,
+          content: `定期イベント自動化: 集合VCの人数が${members.length}人だったため不成立とし、集合VCを${closed ? "閉鎖しました" : "閉鎖できませんでした（状態を確認してください）"}。`,
+        }).catch(() => null);
+        await finishAction(actionKey);
+        return;
+      }
+
+      const successContent = formatAutoKokuchiMessage(settings?.autoKokuchiSuccessMessage ?? "定期イベントを開始します。", { eventAt, count: members.length });
+      if (textChannel?.send) {
+        await textChannel.send({ content: successContent, allowedMentions: { parse: [] } });
+      }
+      let splitResult = null;
+      if (typeof runAutoSplitVoice === "function") {
+        splitResult = await runAutoSplitVoice({
+          guild,
+          sourceChannel: gatheringChannel,
+          includeBots: false,
+          kokuchiEventId: eventId,
+          notify: async (payload) => {
+            if (textChannel?.send && payload?.content) {
+              await textChannel.send({ content: payload.content, allowedMentions: { parse: [] } }).catch(() => null);
+            }
+          },
+        }).catch((error) => ({ ok: false, error }));
+      }
+      if (!splitResult?.ok) {
+        // Spec §5.4 step 8: do not close the gathering VC; ask an operator to
+        // run /splitvc manually.
+        const roleId = settings?.autoKokuchiAdminRoleId ?? null;
+        const adminChannelId = resolveAutoAdminChannelId(settings);
+        const adminChannel = adminChannelId ? await guild.channels.fetch(adminChannelId).catch(() => null) : null;
+        await adminChannel?.send?.({
+          content: `${roleId ? `<@&${roleId}> ` : ""}定期イベントの自動振り分けに失敗しました。集合VCは開放したままにしています。手動で /splitvc を実行してください。`,
+          allowedMentions: { roles: roleId ? [roleId] : [] },
+        }).catch(() => null);
+        await sendOperationalLog({ guild, settings, fallbackChannel: null, content: `定期イベント自動化: 自動 /splitvc が失敗しました（イベントID: ${eventId}）。手動実行が必要です。` }).catch(() => null);
+        await failAction(actionKey, "Auto split failed; manual /splitvc required");
+        return;
+      }
+      await finishAction(actionKey);
+    } catch (error) {
+      await failAction(actionKey, error.message).catch((failError) => logRecoverableError("Failed to mark auto start check as failed", failError));
+      throw error;
+    }
+  }
+
+  // Startup + hourly driver (spec §5.1). Registered as a restore task and as
+  // a worker in bot.js; safe to call repeatedly.
+  async function runAutoKokuchiReservationCheck() {
+    await restoreAutoKokuchiStartChecks().catch((error) => logRecoverableError("Failed to restore auto kokuchi start checks", error));
+    for (const guild of client.guilds.cache.values()) {
+      await ensureAutoKokuchiReservation(guild).catch((error) => {
+        console.error(`Auto kokuchi reservation check failed for guild ${guild.id}: ${error.message}`);
+      });
+    }
+  }
+
   return {
     handleKokuchi,
     publishImmediateKokuchi,
@@ -2896,5 +3477,13 @@ export function createKokuchiFeature(dependencies) {
     getGatheringVcUnlockChannelId,
     normalizeKokuchiEventTime,
     rescheduleCurrentKokuchiEvent,
+    ensureAutoKokuchiReservation,
+    syncAutoKokuchiReservation,
+    runAutoKokuchiReservationCheck,
+    scheduleAutoKokuchiStartCheck,
+    executeAutoKokuchiStartCheck,
+    restoreAutoKokuchiStartChecks,
+    closeGatheringVcForAutoNoShow,
+    canCloseGatheringVcForAutoNoShow,
   };
 }

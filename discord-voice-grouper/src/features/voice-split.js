@@ -3974,6 +3974,76 @@ export function createVoiceSplitFeature(dependencies) {
     }
   }
   
+  // Programmatic entry point for the recurring-event automation (spec §6).
+  //
+  // A full extraction of the split core out of handleSplitVoice was not done:
+  // the handler is ~600 lines and deeply woven into the interaction response
+  // lifecycle (deferCommandResponse proxying, ephemeral/public replies, and
+  // the session-id side channel on the interaction object). Instead this
+  // adapter drives the unmodified handler through a minimal interaction
+  // stand-in, so the manual /splitvc and the automated path share exactly the
+  // same grouping, transfer, closing and session-management code. Replies the
+  // handler would have shown to a command user are forwarded to `notify`
+  // (or dropped when no notify is given); the bot itself is the actor, and
+  // the kokuchi event is taken from the current guild settings exactly as a
+  // manual run at the same moment would resolve it.
+  //
+  // Returns { ok, sessionId, messages, error? }. `ok` is true only when a
+  // split session was actually persisted.
+  async function runSplitVoice({ guild, sourceChannel, includeBots = false, kokuchiEventId = null, notify = null } = {}) {
+    const messages = [];
+    const deliver = async (payload) => {
+      const normalized = typeof payload === "string" ? { content: payload } : { ...payload };
+      delete normalized.flags;
+      messages.push(normalized);
+      if (typeof notify === "function" && normalized.content) {
+        await notify(normalized).catch(() => null);
+      }
+      return {
+        id: `auto-split-${messages.length}`,
+        channelId: sourceChannel?.id ?? null,
+        delete: async () => null,
+        edit: async () => null,
+      };
+    };
+    const adapter = {
+      __isAutoSplitAdapter: true,
+      guild,
+      guildId: guild?.id ?? null,
+      client,
+      channelId: sourceChannel?.id ?? null,
+      channel: sourceChannel ?? null,
+      user: client.user,
+      member: guild?.members?.me ?? null,
+      deferred: false,
+      replied: false,
+      options: {
+        getChannel: (name) => (name === "channel" ? sourceChannel ?? null : null),
+        getBoolean: (name) => (name === "include_bots" ? includeBots : name === "private" ? true : null),
+        getString: () => null,
+        getInteger: () => null,
+      },
+      inGuild: () => Boolean(guild),
+      deferReply: async () => { adapter.deferred = true; },
+      deferUpdate: async () => { adapter.deferred = true; },
+      reply: async (payload) => { adapter.replied = true; return deliver(payload); },
+      editReply: async (payload) => { adapter.replied = true; return deliver(payload); },
+      followUp: async (payload) => { adapter.replied = true; return deliver(payload); },
+    };
+    void kokuchiEventId;
+    try {
+      await handleSplitVoice(adapter);
+    } catch (error) {
+      return { ok: false, sessionId: adapter.__splitSessionId ?? null, messages, error };
+    }
+    const sessionId = adapter.__splitSessionId ?? null;
+    let session = null;
+    if (sessionId) {
+      session = await SplitProcessSession.findOne({ sessionId, guildId: guild.id }).lean().catch(() => null);
+    }
+    return { ok: Boolean(session), sessionId, session, messages };
+  }
+
   async function getPbChildChannelName(voiceChannel, settings, guild) {
     if (!voiceChannel?.isVoiceBased() || !settings?.parentChannelId || !guild) {
       return null;
@@ -5807,6 +5877,8 @@ export function createVoiceSplitFeature(dependencies) {
     handleTopicFormModal,
     removeVoiceParticipantRole,
     handleSplitVoice,
+    runSplitVoice,
+    findAssociatedTextChannel,
     getPbChildChannelName,
     resolveProcessConfig,
     moveMemberWithParticipantRole,

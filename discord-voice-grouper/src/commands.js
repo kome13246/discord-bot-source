@@ -214,6 +214,18 @@ export const settingCommand = new SlashCommandBuilder()
   )
   .addSubcommand((subcommand) =>
     subcommand
+      .setName("auto_kokuchi")
+      .setDescription("定期イベントの /kokuchi から /splitvc までの自動化設定を保存します")
+      .addBooleanOption((option) => option.setName("enabled").setDescription("自動化を有効にするか").setRequired(false))
+      .addStringOption((option) => option.setName("days").setDescription("実施曜日（例: 火,土）").setMaxLength(30).setRequired(false))
+      .addStringOption((option) => option.setName("announce_time").setDescription("告知時刻（JST、HH:mm）").setRequired(false))
+      .addRoleOption((option) => option.setName("admin_role").setDescription("管理者ロール（予告のメンション先・キャンセル許可）").setRequired(false))
+      .addChannelOption((option) => option.setName("admin_channel").setDescription("管理者予告の送信先。省略時は運用ログチャンネル").addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setRequired(false))
+      .addStringOption((option) => option.setName("success_message").setDescription("招集成功時に送るメッセージ（{date} {weekday} {event_time} {count} が使えます）").setMaxLength(2000).setRequired(false))
+      .addStringOption((option) => option.setName("failure_message").setDescription("1人以下で不成立の時に送るメッセージ").setMaxLength(2000).setRequired(false)),
+  )
+  .addSubcommand((subcommand) =>
+    subcommand
       .setName("vc_dm")
       .setDescription("VC未参加・長期不参加者向けDM機能を設定します")
       .addBooleanOption((option) => option

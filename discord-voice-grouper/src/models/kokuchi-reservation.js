@@ -13,6 +13,9 @@ const schema = new mongoose.Schema({
   // publish the same guild/event-date combination twice.
   publicationKey: { type: String },
   reservationId: { type: String, required: true, unique: true },
+  // How this reservation was created. Records written before the recurring
+  // automation existed have no value and are treated as "manual" everywhere.
+  source: { type: String, enum: ["manual", "auto"], default: "manual" },
   weekday: { type: String, required: true },
   displayHour: { type: Number, required: true, min: 0, max: 24 },
   scheduledAt: { type: Date, required: true },

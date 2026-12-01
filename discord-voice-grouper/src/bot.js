@@ -522,6 +522,15 @@ const kokuchiFeature = createKokuchiFeature({
   sendOperationalLog,
   transitionKokuchiGatheringReminder,
   transitionKokuchiTimedAction,
+  scheduleAction,
+  claimAction,
+  finishAction,
+  failAction,
+  getPendingActions,
+  // voiceSplitFeature is created after kokuchiFeature; these lazy closures
+  // are only invoked at event time, after both features exist.
+  runAutoSplitVoice: (...args) => voiceSplitFeature.runSplitVoice(...args),
+  resolveAutoAssociatedTextChannel: (...args) => voiceSplitFeature.findAssociatedTextChannel(...args),
 });
 function handleKokuchi(...args) { return kokuchiFeature.handleKokuchi(...args); }
 function publishImmediateKokuchi(...args) { return kokuchiFeature.publishImmediateKokuchi(...args); }
@@ -548,6 +557,17 @@ function clearKokuchiReservationTimers(...args) { return kokuchiFeature.clearKok
 function handleKokuchiReservationCancel(...args) { return kokuchiFeature.handleKokuchiReservationCancel(...args); }
 function completeKokuchiCancellation(...args) { return kokuchiFeature.completeKokuchiCancellation(...args); }
 function restoreKokuchiReservations(...args) { return kokuchiFeature.restoreKokuchiReservations(...args); }
+function ensureAutoKokuchiReservation(...args) { return kokuchiFeature.ensureAutoKokuchiReservation(...args); }
+function syncAutoKokuchiReservation(...args) { return kokuchiFeature.syncAutoKokuchiReservation(...args); }
+function runAutoKokuchiReservationCheck(...args) { return kokuchiFeature.runAutoKokuchiReservationCheck(...args); }
+let autoKokuchiCheckTimer = null;
+function startAutoKokuchiCheckWorker() {
+  if (autoKokuchiCheckTimer) return;
+  autoKokuchiCheckTimer = setInterval(() => {
+    void runAutoKokuchiReservationCheck().catch((error) => console.error("Auto kokuchi reservation check failed:", error));
+  }, 60 * 60 * 1000);
+  autoKokuchiCheckTimer.unref?.();
+}
 function getGatheringVcUnlockChannelId(...args) { return kokuchiFeature.getGatheringVcUnlockChannelId(...args); }
 function normalizeKokuchiEventTime(...args) { return kokuchiFeature.normalizeKokuchiEventTime(...args); }
 function rescheduleCurrentKokuchiEvent(...args) { return kokuchiFeature.rescheduleCurrentKokuchiEvent(...args); }
@@ -1286,6 +1306,7 @@ const guildOperationsFeature = createGuildOperationsFeature({
   saveVersionedGuildConfiguration,
   splitReviewFeature,
   stopVoiceMonitorSession,
+  syncAutoKokuchiReservation,
   validateOteboSettings,
   vcDmService,
   voiceChannelControlService,
@@ -1386,6 +1407,7 @@ client.once(Events.ClientReady, createReadyHandler({
     { name: "gathering-vc-unlock-schedules", run: restoreGatheringVcUnlockSchedules },
     { name: "gathering-vc-permissions", run: restorePendingGatheringVcPermissions },
     { name: "kokuchi-reservations", run: restoreKokuchiReservations },
+    { name: "auto-kokuchi-reservations", run: runAutoKokuchiReservationCheck },
     { name: "otebo-recruitment-timers", run: restoreOteboRecruitmentTimers },
     { name: "split-review-deliveries", run: splitReviewFeature.restoreFailedSplitReviewDeliveries },
     { name: "profiles", run: () => restoreProfiles(client, { sendOperationalLog, getGuildSettings }) },
@@ -1409,6 +1431,7 @@ client.once(Events.ClientReady, createReadyHandler({
     { name: "settings-apply-worker", run: () => settingsApplyService?.start() },
     { name: "sengen-worker", run: () => sengenService.start() },
     { name: "diary-worker", run: () => diaryService.start() },
+    { name: "auto-kokuchi-check-worker", run: () => startAutoKokuchiCheckWorker() },
   ],
   updateRestoreState: ({ completed, failed, failures }) => {
     startupRestoreCompleted = completed;

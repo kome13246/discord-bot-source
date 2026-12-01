@@ -99,6 +99,24 @@ export function normalizeGuildSettings(settings = {}) {
   if (!result.kokuchiAnnouncementChannelId) {
     result.kokuchiAnnouncementChannelId = result.wadaiChannelId ?? result.splitStartChannelId ?? null;
   }
+  // Recurring /kokuchi automation (/setting auto_kokuchi). Days are stored as
+  // an array of weekday characters; a legacy comma string is also accepted.
+  result.autoKokuchiEnabled = result.autoKokuchiEnabled === true;
+  const autoDaysRaw = Array.isArray(result.autoKokuchiDays)
+    ? result.autoKokuchiDays
+    : (typeof result.autoKokuchiDays === "string" ? result.autoKokuchiDays.split(/[,、・\s]+/) : []);
+  result.autoKokuchiDays = ["日", "月", "火", "水", "木", "金", "土"].filter((day) => autoDaysRaw.includes(day));
+  result.autoKokuchiAnnounceTime = /^([01]\d|2[0-3]):[0-5]\d$/.test(result.autoKokuchiAnnounceTime ?? "")
+    ? result.autoKokuchiAnnounceTime
+    : null;
+  result.autoKokuchiAdminRoleId = typeof result.autoKokuchiAdminRoleId === "string" && /^\d{5,25}$/.test(result.autoKokuchiAdminRoleId)
+    ? result.autoKokuchiAdminRoleId : null;
+  result.autoKokuchiAdminChannelId = typeof result.autoKokuchiAdminChannelId === "string" && /^\d{5,25}$/.test(result.autoKokuchiAdminChannelId)
+    ? result.autoKokuchiAdminChannelId : null;
+  result.autoKokuchiSuccessMessage = typeof result.autoKokuchiSuccessMessage === "string" && result.autoKokuchiSuccessMessage
+    ? result.autoKokuchiSuccessMessage.slice(0, 2000) : null;
+  result.autoKokuchiFailureMessage = typeof result.autoKokuchiFailureMessage === "string" && result.autoKokuchiFailureMessage
+    ? result.autoKokuchiFailureMessage.slice(0, 2000) : null;
   const mentionRoles = result.kokuchiMentionRoleIds
     ?? result.kokuchiGatheringReminderRoleIds
     ?? [result.kokuchiMentionRoleId, result.kokuchiGatheringReminderRoleId];
