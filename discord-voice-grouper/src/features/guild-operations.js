@@ -1,3 +1,8 @@
+import {
+  normalizeAutoKokuchiTime,
+  parseAutoKokuchiDays,
+} from "../auto-kokuchi-utils.js";
+
 export function createGuildOperationsFeature(dependencies) {
   const {
     ActionRowBuilder,
@@ -62,6 +67,7 @@ export function createGuildOperationsFeature(dependencies) {
     sengenService,
     splitReviewFeature,
     stopVoiceMonitorSession,
+    syncAutoKokuchiReservation,
     validateOteboSettings,
     vcDmService,
     voiceChannelControlService,
@@ -294,6 +300,11 @@ export function createGuildOperationsFeature(dependencies) {
   
     if (subcommand === "kokuchi") {
       await handleKokuchiSetting(interaction);
+      return;
+    }
+
+    if (subcommand === "auto_kokuchi") {
+      await handleAutoKokuchiSetting(interaction);
       return;
     }
   
@@ -717,6 +728,11 @@ export function createGuildOperationsFeature(dependencies) {
       ...(mentionRole || removeMentionRole ? { kokuchiMentionRoleIds: [...roleIds] } : {}),
     }, "kokuchi-setting");
     if (!settings) return;
+    // Spec §5.6: an event_time change also follows into an unpublished auto
+    // reservation's eventAt. Best-effort only; the save already succeeded.
+    if (parsedEventTime && parsedEventTime !== current.kokuchiEventTime && typeof syncAutoKokuchiReservation === "function") {
+      await syncAutoKokuchiReservation(interaction.guild, current, settings).catch((error) => logRecoverableError("Failed to sync auto kokuchi reservation after kokuchi setting change", error));
+    }
     await replyOrFollowUp(interaction, {
       content: `設定を保存しました。${applyStatusText(settings)}\n\n${formatSettings(settings)}`,
       flags: MessageFlags.Ephemeral,
@@ -724,6 +740,121 @@ export function createGuildOperationsFeature(dependencies) {
     });
   }
   
+  async function handleAutoKokuchiSetting(interaction) {
+    const enabled = interaction.options.getBoolean("enabled", false);
+    const daysRaw = interaction.options.getString("days", false);
+    const announceTimeRaw = interaction.options.getString("announce_time", false);
+    const adminRole = interaction.options.getRole("admin_role", false);
+    const adminChannel = interaction.options.getChannel("admin_channel", false);
+    const successMessage = interaction.options.getString("success_message", false);
+    const failureMessage = interaction.options.getString("failure_message", false);
+
+    if (enabled === null && daysRaw === null && announceTimeRaw === null && !adminRole && !adminChannel && successMessage === null && failureMessage === null) {
+      await replyOrFollowUp(interaction, { content: "変更する自動化設定を1つ以上指定してください。", flags: MessageFlags.Ephemeral });
+      return;
+    }
+
+    let parsedDays = null;
+    if (daysRaw !== null) {
+      const parsed = parseAutoKokuchiDays(daysRaw);
+      if (parsed.error) {
+        await replyOrFollowUp(interaction, { content: parsed.error, flags: MessageFlags.Ephemeral });
+        return;
+      }
+      parsedDays = parsed.days;
+    }
+    let parsedAnnounceTime = null;
+    if (announceTimeRaw !== null) {
+      parsedAnnounceTime = normalizeAutoKokuchiTime(announceTimeRaw);
+      if (!parsedAnnounceTime) {
+        await replyOrFollowUp(interaction, { content: "告知時刻は HH:mm（00:00〜23:59）で指定してください。", flags: MessageFlags.Ephemeral });
+        return;
+      }
+    }
+    if (adminRole && (adminRole.managed || adminRole.id === interaction.guildId)) {
+      await replyOrFollowUp(interaction, { content: "管理者ロールにはBot管理ロールや@everyoneを指定できません。", flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+      return;
+    }
+
+    const current = await getGuildSettings(interaction.guildId);
+    const next = {
+      autoKokuchiEnabled: enabled ?? current.autoKokuchiEnabled === true,
+      autoKokuchiDays: parsedDays ?? current.autoKokuchiDays ?? [],
+      autoKokuchiAnnounceTime: parsedAnnounceTime ?? current.autoKokuchiAnnounceTime ?? null,
+      autoKokuchiAdminRoleId: adminRole ? adminRole.id : current.autoKokuchiAdminRoleId ?? null,
+      autoKokuchiAdminChannelId: adminChannel ? adminChannel.id : current.autoKokuchiAdminChannelId ?? null,
+      autoKokuchiSuccessMessage: successMessage ?? current.autoKokuchiSuccessMessage ?? null,
+      autoKokuchiFailureMessage: failureMessage ?? current.autoKokuchiFailureMessage ?? null,
+    };
+
+    if (next.autoKokuchiEnabled) {
+      // Spec §3: enabling requires the base /setting kokuchi configuration
+      // plus the auto-specific pieces. Report every missing item at once.
+      const missing = [];
+      if (!current.kokuchiAnnouncementChannelId) missing.push("告知先チャンネル（/setting kokuchi announcement_channel）");
+      if (!current.kokuchiOverviewChannelId) missing.push("概要チャンネル（/setting kokuchi overview_channel）");
+      if (!current.gatheringVoiceChannelId) missing.push("集合VC（/setting kokuchi gathering_voice_channel）");
+      if (current.kokuchiEventTimeConfigured !== true) missing.push("開催時刻（/setting kokuchi event_time）");
+      if (!next.autoKokuchiDays.length) missing.push("実施曜日（days）");
+      if (!next.autoKokuchiAnnounceTime) missing.push("告知時刻（announce_time）");
+      if (!next.autoKokuchiAdminRoleId) missing.push("管理者ロール（admin_role）");
+      if (!next.autoKokuchiAdminChannelId && !current.logChannelId) missing.push("管理者予告の送信先（admin_channel、または /setting logs の log_channel）");
+      if (!next.autoKokuchiSuccessMessage) missing.push("招集成功メッセージ（success_message）");
+      if (!next.autoKokuchiFailureMessage) missing.push("不成立メッセージ（failure_message）");
+      if (missing.length) {
+        await replyOrFollowUp(interaction, {
+          content: `自動化を有効にするには、次を設定してください。\n${missing.map((item) => `- ${item}`).join("\n")}`,
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
+      if (adminRole) {
+        const botMember = interaction.guild.members.me ?? await interaction.guild.members.fetchMe().catch(() => null);
+        if (!adminRole.mentionable && !botMember?.permissions.has(PermissionFlagsBits.MentionEveryone)) {
+          await replyOrFollowUp(interaction, {
+            content: "管理者ロールはメンション不可で、Botにロールメンション権限もありません。ロールをメンション可能にするか、Botへ「@everyone、@here、すべてのロールにメンション」権限を付与してください。",
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+      }
+    }
+
+    const settings = await saveAdminConfiguration(interaction, current, next, "auto-kokuchi-setting");
+    if (!settings) return;
+
+    // Spec §5.6: reflect enable/disable and schedule changes onto an already
+    // created (unpublished) auto reservation immediately. A sync failure must
+    // not fail the settings save itself.
+    let syncNote = "";
+    if (typeof syncAutoKokuchiReservation === "function") {
+      try {
+        const result = await syncAutoKokuchiReservation(interaction.guild, current, settings);
+        if (result?.action === "canceled") syncNote = "\n作成済みの自動予約はキャンセルしました。";
+        else if (result?.action === "recreated") syncNote = "\n作成済みの自動予約は新しい日時で作り直しました。";
+        else if (result?.action === "removed") syncNote = "\n作成済みの自動予約は取り消しました（次回は告知の7日以内に入ってから作成されます）。";
+      } catch (error) {
+        logRecoverableError("Failed to sync auto kokuchi reservation after settings change", error);
+        syncNote = "\n注意: 作成済みの自動予約への反映に失敗しました。古い予約が残っている可能性があるため、運用ログを確認してください。";
+      }
+    }
+
+    await replyOrFollowUp(interaction, {
+      content: [
+        "定期イベント自動化の設定を保存しました。",
+        `有効: ${settings.autoKokuchiEnabled ? "はい" : "いいえ"}`,
+        `実施曜日: ${(settings.autoKokuchiDays ?? []).join("、") || "未設定"}`,
+        `告知時刻: ${settings.autoKokuchiAnnounceTime ?? "未設定"}（開催時刻は /setting kokuchi の event_time=${settings.kokuchiEventTime} を使用）`,
+        `管理者ロール: ${settings.autoKokuchiAdminRoleId ? `<@&${settings.autoKokuchiAdminRoleId}>` : "未設定"}`,
+        `管理者予告の送信先: ${settings.autoKokuchiAdminChannelId ? `<#${settings.autoKokuchiAdminChannelId}>` : "運用ログチャンネル"}`,
+        syncNote,
+      ].join("\n"),
+      flags: MessageFlags.Ephemeral,
+      allowedMentions: { parse: [] },
+    });
+  }
+
   async function handleRtcSetting(interaction) {
     const category = interaction.options.getChannel("category", false);
     const parentChannel = interaction.options.getChannel("parent_channel", false);
