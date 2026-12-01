@@ -113,6 +113,8 @@ export function normalizeGuildSettings(settings = {}) {
     ? result.autoKokuchiAdminRoleId : null;
   result.autoKokuchiAdminChannelId = typeof result.autoKokuchiAdminChannelId === "string" && /^\d{5,25}$/.test(result.autoKokuchiAdminChannelId)
     ? result.autoKokuchiAdminChannelId : null;
+  result.autoKokuchiResultChannelId = typeof result.autoKokuchiResultChannelId === "string" && /^\d{5,25}$/.test(result.autoKokuchiResultChannelId)
+    ? result.autoKokuchiResultChannelId : null;
   result.autoKokuchiSuccessMessage = typeof result.autoKokuchiSuccessMessage === "string" && result.autoKokuchiSuccessMessage
     ? result.autoKokuchiSuccessMessage.slice(0, 2000) : null;
   result.autoKokuchiFailureMessage = typeof result.autoKokuchiFailureMessage === "string" && result.autoKokuchiFailureMessage

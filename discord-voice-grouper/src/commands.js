@@ -221,6 +221,8 @@ export const settingCommand = new SlashCommandBuilder()
       .addStringOption((option) => option.setName("announce_time").setDescription("告知時刻（JST、HH:mm）").setRequired(false))
       .addRoleOption((option) => option.setName("admin_role").setDescription("管理者ロール（予告のメンション先・キャンセル許可）").setRequired(false))
       .addChannelOption((option) => option.setName("admin_channel").setDescription("管理者予告の送信先。省略時は運用ログチャンネル").addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setRequired(false))
+      .addChannelOption((option) => option.setName("result_channel").setDescription("自動実行時の振り分け結果・タイマー・終了通知の送信先（手動 /splitvc には影響しません）").addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setRequired(false))
+      .addChannelOption((option) => option.setName("review_send_channel").setDescription("会話練習会の感想を運営へ送るチャンネル（/setting forms と同じ保存先）").addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setRequired(false))
       .addStringOption((option) => option.setName("success_message").setDescription("招集成功時に送るメッセージ（{date} {weekday} {event_time} {count} が使えます）").setMaxLength(2000).setRequired(false))
       .addStringOption((option) => option.setName("failure_message").setDescription("1人以下で不成立の時に送るメッセージ").setMaxLength(2000).setRequired(false)),
   )

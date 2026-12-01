@@ -3402,6 +3402,22 @@ export function createKokuchiFeature(dependencies) {
       if (textChannel?.send) {
         await textChannel.send({ content: successContent, allowedMentions: { parse: [] } });
       }
+      // /setting auto_kokuchi result_channel: when configured and usable, it
+      // becomes the split handler's operation channel (countdown, results,
+      // and the finish notice that follows the session) and the destination
+      // for handler replies. The success/failure messages above keep their
+      // existing destination. Without a usable result channel everything
+      // falls back to the previous behavior.
+      let operationChannel = null;
+      if (settings?.autoKokuchiResultChannelId) {
+        const candidate = await guild.channels.fetch(settings.autoKokuchiResultChannelId).catch(() => null);
+        if (candidate && typeof candidate.send === "function" && !(typeof candidate.isVoiceBased === "function" && candidate.isVoiceBased())) {
+          operationChannel = candidate;
+        } else {
+          await sendOperationalLog({ guild, settings, fallbackChannel: null, content: `定期イベント自動化: result_channel（<#${settings.autoKokuchiResultChannelId}>）を取得できなかったため、従来の送信先で振り分けを行います。` }).catch(() => null);
+        }
+      }
+      const notifyChannel = operationChannel ?? textChannel;
       let splitResult = null;
       if (typeof runAutoSplitVoice === "function") {
         splitResult = await runAutoSplitVoice({
@@ -3409,9 +3425,10 @@ export function createKokuchiFeature(dependencies) {
           sourceChannel: gatheringChannel,
           includeBots: false,
           kokuchiEventId: eventId,
+          operationChannel,
           notify: async (payload) => {
-            if (textChannel?.send && payload?.content) {
-              await textChannel.send({ content: payload.content, allowedMentions: { parse: [] } }).catch(() => null);
+            if (notifyChannel?.send && payload?.content) {
+              await notifyChannel.send({ content: payload.content, allowedMentions: { parse: [] } }).catch(() => null);
             }
           },
         }).catch((error) => ({ ok: false, error }));

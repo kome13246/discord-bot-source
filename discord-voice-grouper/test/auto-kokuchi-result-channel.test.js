@@ -1,0 +1,74 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { normalizeGuildSettings } from "../src/settings-store.js";
+import { settingCommand } from "../src/commands.js";
+
+test("/setting auto_kokuchi に result_channel と review_send_channel が登録されている", () => {
+  const json = settingCommand.toJSON();
+  const sub = json.options.find((option) => option.name === "auto_kokuchi");
+  assert.ok(sub, "auto_kokuchi subcommand must exist");
+  const options = new Map(sub.options.map((option) => [option.name, option]));
+  for (const expected of ["result_channel", "review_send_channel"]) {
+    const option = options.get(expected);
+    assert.ok(option, `missing option ${expected}`);
+    // Channel options restricted to text / announcement channels.
+    assert.deepEqual(option.channel_types, [0, 5]);
+    assert.equal(option.required, false);
+  }
+});
+
+test("GuildSettings正規化: autoKokuchiResultChannelId が検証される", () => {
+  const valid = normalizeGuildSettings({ autoKokuchiResultChannelId: "123456789012345678" });
+  assert.equal(valid.autoKokuchiResultChannelId, "123456789012345678");
+  const invalid = normalizeGuildSettings({ autoKokuchiResultChannelId: "not-a-channel" });
+  assert.equal(invalid.autoKokuchiResultChannelId, null);
+  const empty = normalizeGuildSettings({});
+  assert.equal(empty.autoKokuchiResultChannelId, null);
+});
+
+test("設定ハンドラ: auto側から result_channel と review_send_channel（共有フィールド）を保存する", async () => {
+  const source = await readFile(new URL("../src/features/guild-operations.js", import.meta.url), "utf8");
+  const handler = source.slice(source.indexOf("async function handleAutoKokuchiSetting"), source.indexOf("async function handleRtcSetting"));
+  assert.match(handler, /getChannel\("result_channel", false\)/);
+  assert.match(handler, /getChannel\("review_send_channel", false\)/);
+  assert.match(handler, /autoKokuchiResultChannelId: resultChannel \? resultChannel\.id/);
+  // The review destination shares the existing field used by /setting forms.
+  assert.match(handler, /reviewSendChannelId: reviewSendChannel \? reviewSendChannel\.id/);
+  // The review channel is validated for bot view/send access before saving.
+  assert.match(handler, /reviewSendChannel\.permissionsFor\(me\)/);
+});
+
+test("runSplitVoice: operationChannel 指定時にアダプタの channel が差し替わり、未指定時は sourceChannel のまま", async () => {
+  const source = await readFile(new URL("../src/features/voice-split.js", import.meta.url), "utf8");
+  const start = source.indexOf("async function runSplitVoice");
+  assert.ok(start >= 0, "runSplitVoice must exist");
+  const body = source.slice(start, source.indexOf("async function getPbChildChannelName", start));
+  assert.match(body, /operationChannel = null/);
+  assert.match(body, /const effectiveOperationChannel = operationChannel \?\? sourceChannel \?\? null;/);
+  assert.match(body, /channelId: effectiveOperationChannel\?\.id \?\? null,/);
+  assert.match(body, /channel: effectiveOperationChannel,/);
+  // The manual /splitvc path must not pass through runSplitVoice overrides:
+  // handleSplitVoice still derives its operation channel from the interaction.
+  assert.match(source, /const operationChannel = getSendableChannel\(interaction\);/);
+});
+
+test("開始チェック: result_channel が有効な場合だけ operationChannel として渡し、成功/不成立メッセージの送信先は変えない", async () => {
+  const source = await readFile(new URL("../src/features/kokuchi.js", import.meta.url), "utf8");
+  const start = source.indexOf("executeAutoKokuchiStartCheck");
+  assert.ok(start >= 0, "executeAutoKokuchiStartCheck must exist");
+  const body = source.slice(start, source.indexOf("runAutoKokuchiReservationCheck", start));
+  assert.match(body, /settings\?\.autoKokuchiResultChannelId/);
+  assert.match(body, /operationChannel,/);
+  assert.match(body, /const notifyChannel = operationChannel \?\? textChannel;/);
+  // Success and failure messages still go to the previously resolved
+  // textChannel (associated text channel / announcement fallback).
+  assert.match(body, /await textChannel\.send\(\{ content: successContent/);
+  assert.match(body, /await textChannel\.send\(\{ content, allowedMentions/);
+});
+
+test("終了通知はセッションの operationChannelId を参照する（差し替えが終了通知まで届く）", async () => {
+  const source = await readFile(new URL("../src/features/voice-split.js", import.meta.url), "utf8");
+  assert.match(source, /guild\.channels\.fetch\(channelId \?\? session\.operationChannelId\)/);
+  assert.match(source, /operationChannelId: operationChannel\.id,/);
+});

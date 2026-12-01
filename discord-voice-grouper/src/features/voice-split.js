@@ -3986,11 +3986,20 @@ export function createVoiceSplitFeature(dependencies) {
   // handler would have shown to a command user are forwarded to `notify`
   // (or dropped when no notify is given); the bot itself is the actor, and
   // the kokuchi event is taken from the current guild settings exactly as a
-  // manual run at the same moment would resolve it.
+  // manual run at the same moment would resolve it. An explicit
+  // `operationChannel` replaces the gathering channel as the handler's
+  // operation channel (countdown, results, and the finish notice that
+  // follows the session's stored operation channel).
   //
   // Returns { ok, sessionId, messages, error? }. `ok` is true only when a
   // split session was actually persisted.
-  async function runSplitVoice({ guild, sourceChannel, includeBots = false, kokuchiEventId = null, notify = null } = {}) {
+  async function runSplitVoice({ guild, sourceChannel, includeBots = false, kokuchiEventId = null, notify = null, operationChannel = null } = {}) {
+    // The operation channel is where the handler posts its countdown and
+    // result messages; it is persisted on the session and the finish notice
+    // follows it. Callers may override it (the recurring-event automation
+    // passes its configured result channel); without an override the source
+    // (gathering) channel is used, exactly as before.
+    const effectiveOperationChannel = operationChannel ?? sourceChannel ?? null;
     const messages = [];
     const deliver = async (payload) => {
       const normalized = typeof payload === "string" ? { content: payload } : { ...payload };
@@ -4001,7 +4010,7 @@ export function createVoiceSplitFeature(dependencies) {
       }
       return {
         id: `auto-split-${messages.length}`,
-        channelId: sourceChannel?.id ?? null,
+        channelId: effectiveOperationChannel?.id ?? null,
         delete: async () => null,
         edit: async () => null,
       };
@@ -4011,8 +4020,8 @@ export function createVoiceSplitFeature(dependencies) {
       guild,
       guildId: guild?.id ?? null,
       client,
-      channelId: sourceChannel?.id ?? null,
-      channel: sourceChannel ?? null,
+      channelId: effectiveOperationChannel?.id ?? null,
+      channel: effectiveOperationChannel,
       user: client.user,
       member: guild?.members?.me ?? null,
       deferred: false,
