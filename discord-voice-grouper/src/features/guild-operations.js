@@ -746,10 +746,12 @@ export function createGuildOperationsFeature(dependencies) {
     const announceTimeRaw = interaction.options.getString("announce_time", false);
     const adminRole = interaction.options.getRole("admin_role", false);
     const adminChannel = interaction.options.getChannel("admin_channel", false);
+    const resultChannel = interaction.options.getChannel("result_channel", false);
+    const reviewSendChannel = interaction.options.getChannel("review_send_channel", false);
     const successMessage = interaction.options.getString("success_message", false);
     const failureMessage = interaction.options.getString("failure_message", false);
 
-    if (enabled === null && daysRaw === null && announceTimeRaw === null && !adminRole && !adminChannel && successMessage === null && failureMessage === null) {
+    if (enabled === null && daysRaw === null && announceTimeRaw === null && !adminRole && !adminChannel && !resultChannel && !reviewSendChannel && successMessage === null && failureMessage === null) {
       await replyOrFollowUp(interaction, { content: "変更する自動化設定を1つ以上指定してください。", flags: MessageFlags.Ephemeral });
       return;
     }
@@ -775,6 +777,16 @@ export function createGuildOperationsFeature(dependencies) {
       await replyOrFollowUp(interaction, { content: "管理者ロールにはBot管理ロールや@everyoneを指定できません。", flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
       return;
     }
+    if (reviewSendChannel) {
+      // Same validation as /setting forms review_send_channel: the bot must
+      // be able to read and post in the channel that receives the reviews.
+      const me = interaction.guild.members.me ?? await interaction.guild.members.fetchMe().catch(() => null);
+      const permissions = me ? reviewSendChannel.permissionsFor(me) : null;
+      if (!reviewSendChannel.isTextBased() || !permissions?.has(PermissionFlagsBits.ViewChannel) || !permissions?.has(PermissionFlagsBits.SendMessages)) {
+        await replyOrFollowUp(interaction, { content: "感想送信先は、Botが閲覧・送信できるテキストチャンネルを指定してください。", flags: MessageFlags.Ephemeral });
+        return;
+      }
+    }
 
     const current = await getGuildSettings(interaction.guildId);
     const next = {
@@ -783,6 +795,8 @@ export function createGuildOperationsFeature(dependencies) {
       autoKokuchiAnnounceTime: parsedAnnounceTime ?? current.autoKokuchiAnnounceTime ?? null,
       autoKokuchiAdminRoleId: adminRole ? adminRole.id : current.autoKokuchiAdminRoleId ?? null,
       autoKokuchiAdminChannelId: adminChannel ? adminChannel.id : current.autoKokuchiAdminChannelId ?? null,
+      autoKokuchiResultChannelId: resultChannel ? resultChannel.id : current.autoKokuchiResultChannelId ?? null,
+      reviewSendChannelId: reviewSendChannel ? reviewSendChannel.id : current.reviewSendChannelId ?? null,
       autoKokuchiSuccessMessage: successMessage ?? current.autoKokuchiSuccessMessage ?? null,
       autoKokuchiFailureMessage: failureMessage ?? current.autoKokuchiFailureMessage ?? null,
     };
@@ -848,6 +862,8 @@ export function createGuildOperationsFeature(dependencies) {
         `告知時刻: ${settings.autoKokuchiAnnounceTime ?? "未設定"}（開催時刻は /setting kokuchi の event_time=${settings.kokuchiEventTime} を使用）`,
         `管理者ロール: ${settings.autoKokuchiAdminRoleId ? `<@&${settings.autoKokuchiAdminRoleId}>` : "未設定"}`,
         `管理者予告の送信先: ${settings.autoKokuchiAdminChannelId ? `<#${settings.autoKokuchiAdminChannelId}>` : "運用ログチャンネル"}`,
+        `自動実行の結果送信先: ${settings.autoKokuchiResultChannelId ? `<#${settings.autoKokuchiResultChannelId}>` : "集合VCに紐づくチャンネル"}`,
+        `感想送信先: ${settings.reviewSendChannelId ? `<#${settings.reviewSendChannelId}>` : "未設定"}`,
         syncNote,
       ].join("\n"),
       flags: MessageFlags.Ephemeral,
