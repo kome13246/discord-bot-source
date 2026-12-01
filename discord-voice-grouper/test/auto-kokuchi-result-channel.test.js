@@ -72,3 +72,19 @@ test("終了通知はセッションの operationChannelId を参照する（差
   assert.match(source, /guild\.channels\.fetch\(channelId \?\? session\.operationChannelId\)/);
   assert.match(source, /operationChannelId: operationChannel\.id,/);
 });
+
+test("auto kokuchi settings keys are accepted by the versioned configuration writer", async () => {
+  const { pickConfigurationPatch } = await import("../src/settings-configuration.js");
+  const patch = pickConfigurationPatch({
+    autoKokuchiEnabled: true,
+    autoKokuchiDays: "火,土",
+    autoKokuchiAnnounceTime: "19:00",
+    autoKokuchiAdminRoleId: "111",
+    autoKokuchiAdminChannelId: "222",
+    autoKokuchiSuccessMessage: "開始",
+    autoKokuchiFailureMessage: "不成立",
+    autoKokuchiResultChannelId: "333",
+  });
+  assert.equal(patch.autoKokuchiEnabled, true);
+  assert.equal(patch.autoKokuchiResultChannelId, "333");
+});
