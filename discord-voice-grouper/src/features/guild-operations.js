@@ -1,6 +1,7 @@
 import {
   normalizeAutoKokuchiTime,
   parseAutoKokuchiDays,
+  resolveNextAutoKokuchiWeekdayLabel,
 } from "../auto-kokuchi-utils.js";
 
 export function createGuildOperationsFeature(dependencies) {
@@ -750,8 +751,18 @@ export function createGuildOperationsFeature(dependencies) {
     const reviewSendChannel = interaction.options.getChannel("review_send_channel", false);
     const successMessage = interaction.options.getString("success_message", false);
     const failureMessage = interaction.options.getString("failure_message", false);
+    const weekdayRoleOptions = [
+      ["月", interaction.options.getRole("monday_role", false)],
+      ["火", interaction.options.getRole("tuesday_role", false)],
+      ["水", interaction.options.getRole("wednesday_role", false)],
+      ["木", interaction.options.getRole("thursday_role", false)],
+      ["金", interaction.options.getRole("friday_role", false)],
+      ["土", interaction.options.getRole("saturday_role", false)],
+      ["日", interaction.options.getRole("sunday_role", false)],
+    ];
+    const newcomerRole = interaction.options.getRole("newcomer_role", false);
 
-    if (enabled === null && daysRaw === null && announceTimeRaw === null && !adminRole && !adminChannel && !resultChannel && !reviewSendChannel && successMessage === null && failureMessage === null) {
+    if (enabled === null && daysRaw === null && announceTimeRaw === null && !adminRole && !adminChannel && !resultChannel && !reviewSendChannel && successMessage === null && failureMessage === null && !newcomerRole && weekdayRoleOptions.every(([, role]) => !role)) {
       await replyOrFollowUp(interaction, { content: "変更する自動化設定を1つ以上指定してください。", flags: MessageFlags.Ephemeral });
       return;
     }
@@ -777,6 +788,23 @@ export function createGuildOperationsFeature(dependencies) {
       await replyOrFollowUp(interaction, { content: "管理者ロールにはBot管理ロールや@everyoneを指定できません。", flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
       return;
     }
+    // Weekday / newcomer roles are mentioned by the bot, so they follow the
+    // same rules as the /setting kokuchi mention role.
+    const providedMentionRoles = [...weekdayRoleOptions.map(([, role]) => role), newcomerRole].filter(Boolean);
+    if (providedMentionRoles.some((role) => role.managed || role.id === interaction.guildId)) {
+      await replyOrFollowUp(interaction, { content: "曜日別ロール・新規用ロールにはBot管理ロールや@everyoneを指定できません。", flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+      return;
+    }
+    if (providedMentionRoles.length) {
+      const botMember = interaction.guild.members.me ?? await interaction.guild.members.fetchMe().catch(() => null);
+      if (providedMentionRoles.some((role) => !role.mentionable) && !botMember?.permissions.has(PermissionFlagsBits.MentionEveryone)) {
+        await replyOrFollowUp(interaction, {
+          content: "曜日別ロール・新規用ロールにメンション不可のロールが含まれており、Botにロールメンション権限もありません。ロールをメンション可能にするか、Botへ「@everyone、@here、すべてのロールにメンション」権限を付与してください。",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+    }
     if (reviewSendChannel) {
       // Same validation as /setting forms review_send_channel: the bot must
       // be able to read and post in the channel that receives the reviews.
@@ -799,6 +827,13 @@ export function createGuildOperationsFeature(dependencies) {
       reviewSendChannelId: reviewSendChannel ? reviewSendChannel.id : current.reviewSendChannelId ?? null,
       autoKokuchiSuccessMessage: successMessage ?? current.autoKokuchiSuccessMessage ?? null,
       autoKokuchiFailureMessage: failureMessage ?? current.autoKokuchiFailureMessage ?? null,
+      autoKokuchiWeekdayRoleIds: Object.fromEntries(
+        ["日", "月", "火", "水", "木", "金", "土"].map((day) => {
+          const provided = weekdayRoleOptions.find(([optionDay]) => optionDay === day)?.[1];
+          return [day, provided ? provided.id : current.autoKokuchiWeekdayRoleIds?.[day] ?? null];
+        }),
+      ),
+      autoKokuchiNewcomerRoleId: newcomerRole ? newcomerRole.id : current.autoKokuchiNewcomerRoleId ?? null,
     };
 
     if (next.autoKokuchiEnabled) {
@@ -864,6 +899,8 @@ export function createGuildOperationsFeature(dependencies) {
         `管理者予告の送信先: ${settings.autoKokuchiAdminChannelId ? `<#${settings.autoKokuchiAdminChannelId}>` : "運用ログチャンネル"}`,
         `自動実行の結果送信先: ${settings.autoKokuchiResultChannelId ? `<#${settings.autoKokuchiResultChannelId}>` : "集合VCに紐づくチャンネル"}`,
         `感想送信先: ${settings.reviewSendChannelId ? `<#${settings.reviewSendChannelId}>` : "未設定"}`,
+        `曜日別ロール: ${["月", "火", "水", "木", "金", "土", "日"].map((day) => `${day}=${settings.autoKokuchiWeekdayRoleIds?.[day] ? `<@&${settings.autoKokuchiWeekdayRoleIds[day]}>` : "なし"}`).join(" ")}`,
+        `新規用ロール: ${settings.autoKokuchiNewcomerRoleId ? `<@&${settings.autoKokuchiNewcomerRoleId}>` : "未設定"}`,
         syncNote,
       ].join("\n"),
       flags: MessageFlags.Ephemeral,
@@ -1490,7 +1527,10 @@ export function createGuildOperationsFeature(dependencies) {
   function formatSplitClosingThanksMessage(settings, participantMemberIds) {
     const feedbackChannelId =
       settings?.splitFeedbackChannelId ?? DEFAULT_SPLIT_FEEDBACK_CHANNEL_ID;
-    const nextWeekday = settings?.lastKokuchiWeekday === "火" ? "土曜日" : "火曜日";
+    const nextWeekday = resolveNextAutoKokuchiWeekdayLabel({
+      days: settings?.autoKokuchiDays,
+      currentWeekday: settings?.lastKokuchiWeekday ?? null,
+    });
   
     return formatSplitClosingThanks({
       feedbackChannelId,

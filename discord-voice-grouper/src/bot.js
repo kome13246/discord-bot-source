@@ -87,6 +87,7 @@ import { createOperationalManagementService } from "./operational-management-ser
 import { createKokuchiRecoveryService } from "./kokuchi-recovery-service.js";
 import { runGatheringVcOpenTransaction } from "./kokuchi-gathering-vc-open.js";
 import { createVcDmService } from "./vc-dm-service.js";
+import { createNewcomerRoleService } from "./newcomer-role-service.js";
 import { parseVcDmIdList } from "./vc-dm-utils.js";
 import { VcDmDailyRun } from "./models/vc-dm-daily-run.js";
 import { VcDmMemberTracking } from "./models/vc-dm-member-tracking.js";
@@ -427,6 +428,10 @@ const vcDmService = createVcDmService({
   sendOperationalLog,
   requestOperationalStatusRefresh,
   logger: console,
+});
+const newcomerRoleService = createNewcomerRoleService({
+  getGuildSettings,
+  logRecoverableError,
 });
 let rtcService = null;
 const voiceChannelControlService = createVoiceChannelControlService({
@@ -1462,6 +1467,7 @@ registerDiscordEventHandlers({
   logRecoverableError,
   services: {
     vcDm: vcDmService,
+    newcomerRole: newcomerRoleService,
     diary: diaryService,
     oteboRecruitmentPanel: oteboRecruitmentPanelService,
     voiceChannelControl: voiceChannelControlService,

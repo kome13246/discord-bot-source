@@ -34,7 +34,7 @@ test("/kokuchi は話題を抽選・保存せず、告知文に話題を含め�
   const kokuchiSource = source.slice(kokuchiStart, kokuchiEnd);
 
   assert.doesNotMatch(kokuchiSource, /send_topic|chooseAndStoreKokuchiWadaiTopic|wadaiCurrentTopic|kokuchiTopicEnabled/);
-  assert.match(source, /function formatKokuchiMessage\(\{ weekday, overviewChannelId \}\)/);
+  assert.match(source, /function formatKokuchiMessage\(\{ weekday, overviewChannelId, mentionRoleIds = \[\] \}\)/);
   assert.doesNotMatch(source, /function sendPostSplitWadaiTopic/);
 });
 

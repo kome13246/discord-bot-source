@@ -79,6 +79,13 @@ const schema = new mongoose.Schema({
   gatheringVcRestoreFailureCode: String,
   gatheringVcRestoreLastError: String,
   gatheringVcRestoreNextRetryAt: Date,
+  // Newcomer-role one-shot invitation (weekday-newcomer-roles spec §B).
+  // The snapshot lists the members who held the newcomer role when an auto
+  // announcement was published; their roles are removed once that event's
+  // gathering reminder has been sent. Manual reservations never fill these.
+  newcomerSnapshotMemberIds: { type: [String], default: undefined },
+  newcomerSnapshotAt: Date,
+  newcomerRoleRemovedAt: Date,
   sentAt: Date,
   publishedAt: Date,
   failedAt: Date,

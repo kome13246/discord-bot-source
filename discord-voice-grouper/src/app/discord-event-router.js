@@ -57,6 +57,11 @@ export function registerDiscordEventHandlers({
     } catch (error) {
       logRecoverableError("VC DM member-add processing failed", error);
     }
+    try {
+      await services.newcomerRole?.handleMemberAdd?.(member);
+    } catch (error) {
+      logRecoverableError("Newcomer role member-add processing failed", error);
+    }
   });
 
   client.on(Events.GuildMemberRemove, async (member) => {
