@@ -208,6 +208,41 @@ export function formatAutoKokuchiWeekdayLabel(weekday) {
 }
 
 /**
+ * Normalizes a configured auto kokuchi day list into week order. Accepts
+ * the stored form (an array of weekday characters, as normalized by the
+ * settings store) or a raw string; returns [] for anything unusable.
+ */
+function normalizeAutoKokuchiDayList(value) {
+  const raw = Array.isArray(value)
+    ? value
+    : (typeof value === "string" ? parseAutoKokuchiDays(value).days : []);
+  const configured = new Set(raw.filter((day) => AUTO_KOKUCHI_WEEKDAYS.includes(day)));
+  return AUTO_KOKUCHI_WEEKDAYS.filter((day) => configured.has(day));
+}
+
+/**
+ * "○曜日" label of the next scheduled event after `currentWeekday`,
+ * derived from the configured auto kokuchi days: the first configured
+ * weekday that follows the current one in week order, wrapping around
+ * the week (a single configured day therefore resolves to itself, i.e.
+ * the same weekday next week, and daily schedules resolve to tomorrow).
+ * When no days are configured, or the current weekday is unknown, the
+ * legacy 火・土 toggle is kept so existing servers see no change.
+ */
+export function resolveNextAutoKokuchiWeekdayLabel({ days = null, currentWeekday = null } = {}) {
+  const configured = normalizeAutoKokuchiDayList(days);
+  if (!configured.length || !AUTO_KOKUCHI_WEEKDAYS.includes(currentWeekday)) {
+    return currentWeekday === "火" ? "土曜日" : "火曜日";
+  }
+  const currentIndex = AUTO_KOKUCHI_WEEKDAYS.indexOf(currentWeekday);
+  for (let step = 1; step <= AUTO_KOKUCHI_WEEKDAYS.length; step += 1) {
+    const candidate = AUTO_KOKUCHI_WEEKDAYS[(currentIndex + step) % AUTO_KOKUCHI_WEEKDAYS.length];
+    if (configured.includes(candidate)) return formatAutoKokuchiWeekdayLabel(candidate);
+  }
+  return formatAutoKokuchiWeekdayLabel(currentWeekday);
+}
+
+/**
  * Extracts the snapshot of newcomer-role holder IDs at announcement time.
  * Members are discord.js-like objects; bots and malformed entries are
  * dropped and IDs are deduplicated.

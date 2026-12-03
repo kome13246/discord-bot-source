@@ -1,6 +1,7 @@
 import {
   normalizeAutoKokuchiTime,
   parseAutoKokuchiDays,
+  resolveNextAutoKokuchiWeekdayLabel,
 } from "../auto-kokuchi-utils.js";
 
 export function createGuildOperationsFeature(dependencies) {
@@ -1526,7 +1527,10 @@ export function createGuildOperationsFeature(dependencies) {
   function formatSplitClosingThanksMessage(settings, participantMemberIds) {
     const feedbackChannelId =
       settings?.splitFeedbackChannelId ?? DEFAULT_SPLIT_FEEDBACK_CHANNEL_ID;
-    const nextWeekday = settings?.lastKokuchiWeekday === "火" ? "土曜日" : "火曜日";
+    const nextWeekday = resolveNextAutoKokuchiWeekdayLabel({
+      days: settings?.autoKokuchiDays,
+      currentWeekday: settings?.lastKokuchiWeekday ?? null,
+    });
   
     return formatSplitClosingThanks({
       feedbackChannelId,

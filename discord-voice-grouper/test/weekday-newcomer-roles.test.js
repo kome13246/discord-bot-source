@@ -8,6 +8,7 @@ formatAutoKokuchiWeekdayLabel,
 getAutoKokuchiWeekdayChar,
 normalizeAutoKokuchiWeekdayRoleIds,
 resolveAutoKokuchiWeekdayRoleId,
+resolveNextAutoKokuchiWeekdayLabel,
 shouldConsumeNewcomerSnapshot,
 } from "../src/auto-kokuchi-utils.js";
 import { normalizeGuildSettings} from "../src/settings-store.js";
@@ -221,4 +222,37 @@ assert.match(formatSettings, /曜日別ロール/);
 assert.match(formatSettings, /新規用ロール/);
 assert.match(formatSettings, /autoKokuchiWeekdayRoleIds/);
 assert.match(formatSettings, /autoKokuchiNewcomerRoleId/);
+});
+
+test("次回曜日の解決: 火・土設定では火→土、土→火になる", () => {
+assert.equal(resolveNextAutoKokuchiWeekdayLabel({ days: ["火", "土"], currentWeekday: "火" }), "土曜日");
+assert.equal(resolveNextAutoKokuchiWeekdayLabel({ days: ["火", "土"], currentWeekday: "土" }), "火曜日");
+// Stored settings are kept in week order (日..土); resolution must not depend on input order.
+assert.equal(resolveNextAutoKokuchiWeekdayLabel({ days: ["土", "火"], currentWeekday: "火" }), "土曜日");
+});
+
+test("次回曜日の解決: 毎日設定では翌日の曜日になる", () => {
+const daily = ["日", "月", "火", "水", "木", "金", "土"];
+assert.equal(resolveNextAutoKokuchiWeekdayLabel({ days: daily, currentWeekday: "水" }), "木曜日");
+assert.equal(resolveNextAutoKokuchiWeekdayLabel({ days: daily, currentWeekday: "土" }), "日曜日");
+});
+
+test("次回曜日の解決: 開催曜日が1つだけなら同じ曜日（翌週）になる", () => {
+assert.equal(resolveNextAutoKokuchiWeekdayLabel({ days: ["火"], currentWeekday: "火" }), "火曜日");
+assert.equal(resolveNextAutoKokuchiWeekdayLabel({ days: ["日"], currentWeekday: "日" }), "日曜日");
+});
+
+test("次回曜日の解決: 開催曜日が未設定なら従来の火・土トグルを維持する", () => {
+assert.equal(resolveNextAutoKokuchiWeekdayLabel({ days: [], currentWeekday: "火" }), "土曜日");
+assert.equal(resolveNextAutoKokuchiWeekdayLabel({ days: [], currentWeekday: "土" }), "火曜日");
+assert.equal(resolveNextAutoKokuchiWeekdayLabel({ days: null, currentWeekday: "火" }), "土曜日");
+assert.equal(resolveNextAutoKokuchiWeekdayLabel({ days: null, currentWeekday: null }), "火曜日");
+// Days configured but the current weekday is unknown: still the legacy toggle.
+assert.equal(resolveNextAutoKokuchiWeekdayLabel({ days: ["水", "金"], currentWeekday: null }), "火曜日");
+});
+
+test("配線: 終了お礼の次回曜日は開催曜日設定から解決される", async () => {
+const source = await readBotImplementationSource();
+assert.match(source, /resolveNextAutoKokuchiWeekdayLabel\(\{\s*days: settings\?\.autoKokuchiDays,\s*currentWeekday: settings\?\.lastKokuchiWeekday/);
+assert.doesNotMatch(source, /lastKokuchiWeekday === "火" \? "土曜日" : "火曜日"/);
 });
