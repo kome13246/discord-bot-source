@@ -10,10 +10,13 @@ const CATEGORY_TYPES = Object.freeze([ChannelType.GuildCategory]);
 const required = () => true;
 const optional = () => false;
 const enabled = ({ feature, values }) => (
-  (feature === "callwait" && values.callWaitEnabled === true)
+  (feature === "callwait" && (values.callWaitScheduledEnabled === true || values.callWaitButtonEnabled === true))
   || (feature === "vc_dm" && values.vcDmEnabled === true)
   || (feature === "fukyo" && values.fukyoWeeklyThemeEnabled === true)
 );
+const scheduledEnabled = ({ values }) => values.callWaitScheduledEnabled === true;
+const buttonEnabled = ({ values }) => values.callWaitButtonEnabled === true;
+const eitherCallWaitEnabled = ({ values }) => scheduledEnabled({ values }) || buttonEnabled({ values });
 const partybeast = ({ values }) => values.splitMode === "partybeast";
 const vcDmEventTimeVisible = ({ values }) => values.vcDmEnabled === true;
 const vcDmEventTimeRequired = ({ feature, values, patch, current }) => (
@@ -60,12 +63,13 @@ export const SETUP_FEATURE_SCHEMAS = Object.freeze({
   callwait: Object.freeze({
     label: "callwait",
     fields: Object.freeze([
-      field({ key: "callWaitEnabled", label: "callwait有効状態", type: "boolean", choices: [{ label: "有効", value: "true" }, { label: "無効", value: "false" }] }),
-      field({ key: "callWaitRoleId", label: "通話希望者ロール", type: "role", required: enabled, showIf: enabled }),
-      field({ key: "callWaitPromptChannelId", label: "定時募集先", type: "channel", channelTypes: TEXT_CHANNEL_TYPES, required: enabled, showIf: enabled }),
-      field({ key: "callWaitNoticeChannelId", label: "常設パネル・通知先", type: "channel", channelTypes: TEXT_CHANNEL_TYPES, required: enabled, showIf: enabled }),
-      field({ key: "callWaitVoiceCategoryId", label: "参加確認VCカテゴリ（任意）", type: "channel", channelTypes: CATEGORY_TYPES, required: optional, showIf: enabled }),
-      field({ key: "bosyuMentionRoleId", label: "募集通知ロール（任意）", type: "role", required: optional, showIf: enabled }),
+      field({ key: "callWaitScheduledEnabled", label: "定時募集の有効状態", type: "boolean", choices: [{ label: "有効", value: "true" }, { label: "無効", value: "false" }] }),
+      field({ key: "callWaitButtonEnabled", label: "ボタン募集の有効状態", type: "boolean", choices: [{ label: "有効", value: "true" }, { label: "無効", value: "false" }] }),
+      field({ key: "callWaitRoleId", label: "通話希望者ロール", type: "role", required: buttonEnabled, showIf: eitherCallWaitEnabled }),
+      field({ key: "callWaitPromptChannelId", label: "定時募集先", type: "channel", channelTypes: TEXT_CHANNEL_TYPES, required: scheduledEnabled, showIf: scheduledEnabled }),
+      field({ key: "callWaitNoticeChannelId", label: "常設パネル・通知先", type: "channel", channelTypes: TEXT_CHANNEL_TYPES, required: buttonEnabled, showIf: eitherCallWaitEnabled }),
+      field({ key: "callWaitVoiceCategoryId", label: "参加確認VCカテゴリ（任意）", type: "channel", channelTypes: CATEGORY_TYPES, required: optional, showIf: scheduledEnabled }),
+      field({ key: "bosyuMentionRoleId", label: "募集通知ロール", type: "role", required: buttonEnabled, showIf: buttonEnabled }),
     ]),
   }),
   vc_dm: Object.freeze({

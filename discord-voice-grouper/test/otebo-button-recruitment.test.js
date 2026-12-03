@@ -24,7 +24,7 @@ test("ボタン募集の公開本文は匿名で、設定した要素だけを�
   });
   assert.equal(
     withOptions,
-    "【雑談募集】 <@&role-id>\n12:00まで掲載される雑談の募集です。(30分間予定)\n下の参加ボタンが押されたら集合メンションが行われます。\nひとこと：気軽にどうぞ @​everyone",
+    "【雑談募集】 <@&role-id>\n12:00から30分間の雑談の募集です\n12:00時点で2人以上の参加予定者がいたら集合メンションします。\nひとこと：気軽にどうぞ @​everyone\n\nボタンを押してからのキャンセルも可能ですのでお気軽に押してみてください！",
   );
   assert.equal(withOptions.includes("募集作成者"), false);
   assert.equal(withOptions.includes("owner-id"), false);
@@ -38,7 +38,7 @@ test("ボタン募集の公開本文は匿名で、設定した要素だけを�
   });
   assert.equal(
     withoutOptions,
-    "【雑談募集】\n12:00まで掲載される雑談の募集です。\n下の参加ボタンが押されたら集合メンションが行われます。",
+    "【雑談募集】\n12:00からの雑談の募集です\n12:00時点で2人以上の参加予定者がいたら集合メンションします。\n\nボタンを押してからのキャンセルも可能ですのでお気軽に押してみてください！",
   );
   assert.equal(withoutOptions.endsWith(" "), false);
   assert.equal(withoutOptions.includes("role-id"), false);
@@ -60,7 +60,7 @@ test("常設パネルは指定文面・ボタン・通知なしを使う", () =>
   assert.equal(payload.content, OTEBO_PANEL_TEXT);
   assert.equal(
     payload.content,
-    "下のボタンから募集を作成すると、募集内容と参加ボタンを含む匿名の募集メッセージが送信されます。\n参加ボタンが押されると、参加者と募集作成者へ招集メンションが送られます。\n成立しなかった募集は自動で削除されます。",
+    "下のボタンから募集を作成すると、開始時刻を指定した匿名の募集メッセージが送信されます。\n開始時刻時点で参加予定者が2人以上集まっていたら、集合メンションが送られます。\n成立しなかった募集は自動で削除され、結果はDMでお知らせします。",
   );
   assert.equal(payload.components[0].components[0].data.custom_id, OTEBO_PANEL_BUTTON_CUSTOM_ID);
   assert.equal(payload.components[0].components[0].data.label, "募集を作成");

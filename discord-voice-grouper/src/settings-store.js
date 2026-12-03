@@ -79,6 +79,18 @@ export function normalizeGuildSettings(settings = {}) {
     : [];
   result.voiceExitScheduleKeepMessage = result.voiceExitScheduleKeepMessage !== false;
   result.callWaitMode = "button";
+  // callWaitEnabled was split into scheduled (定時募集) and button (ボタン募集)
+  // switches.  Guilds that only stored the legacy flag inherit its value for
+  // both switches; after migration the legacy key is no longer authoritative
+  // and is kept only as a derived mirror for older readers.
+  const legacyCallWaitEnabled = result.callWaitEnabled === true;
+  result.callWaitScheduledEnabled = typeof result.callWaitScheduledEnabled === "boolean"
+    ? result.callWaitScheduledEnabled
+    : legacyCallWaitEnabled;
+  result.callWaitButtonEnabled = typeof result.callWaitButtonEnabled === "boolean"
+    ? result.callWaitButtonEnabled
+    : legacyCallWaitEnabled;
+  result.callWaitEnabled = result.callWaitScheduledEnabled || result.callWaitButtonEnabled;
   result.callWaitIntervalMinutes = [30, 45, 60].includes(Number(result.callWaitIntervalMinutes))
     ? Number(result.callWaitIntervalMinutes)
     : 30;
@@ -770,11 +782,14 @@ export function getEnvironmentSettings(guildId) {
     logChannelId: value("PB_LOG_CHANNEL_ID"), formChannelId: value("PB_FORM_CHANNEL_ID"), formSendChannelId: value("PB_FORM_SEND_CHANNEL_ID"),
     formModeratorRoleId: value("PB_FORM_MODERATOR_ROLE_ID"), finishMessage: value("PB_FINISH_MESSAGE"),
     transferWaitSeconds: integer("PB_TRANSFER_WAIT_SECONDS"), noticeWaitMinutes: integer("PB_NOTICE_WAIT_MINUTES"), roleRemoveWaitMinutes: integer("PB_ROLE_REMOVE_WAIT_MINUTES"),
-    callWaitEnabled: bool("PB_CALL_WAIT_ENABLED"), callWaitRoleId: value("PB_CALL_WAIT_ROLE_ID"),
+    callWaitEnabled: bool("PB_CALL_WAIT_ENABLED"),
+    callWaitScheduledEnabled: bool("PB_CALL_WAIT_SCHEDULED_ENABLED") ?? bool("PB_CALL_WAIT_ENABLED"),
+    callWaitButtonEnabled: bool("PB_CALL_WAIT_BUTTON_ENABLED") ?? bool("PB_CALL_WAIT_ENABLED"),
+    callWaitRoleId: value("PB_CALL_WAIT_ROLE_ID"),
     callWaitPromptChannelId: value("PB_CALL_WAIT_PROMPT_CHANNEL_ID"), callWaitNoticeChannelId: value("PB_CALL_WAIT_NOTICE_CHANNEL_ID"),
     callWaitVoiceCategoryId: value("PB_CALL_WAIT_VOICE_CATEGORY_ID"),
     callWaitIntervalMinutes: integer("PB_CALL_WAIT_INTERVAL_MINUTES"),
-    oteboQuickConfirmSeconds: integer("PB_OTEBO_QUICK_CONFIRM_SECONDS"), updatedAt: "environment",
+    updatedAt: "environment",
   };
   return Object.values(settings).some((item) => item !== undefined && item !== "environment") ? settings : null;
 }

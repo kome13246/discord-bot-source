@@ -39,21 +39,51 @@ export function formatOteboJstTime(value) {
   return `${String(jst.getUTCHours()).padStart(2, "0")}:${String(jst.getUTCMinutes()).padStart(2, "0")}`;
 }
 
+function jstDayNumber(value) {
+  const date = value instanceof Date ? value : new Date(value);
+  if (!Number.isFinite(date.getTime())) return null;
+  return Math.floor((date.getTime() + 9 * 60 * 60 * 1000) / (24 * 60 * 60 * 1000));
+}
+
+/**
+ * Start-time label for the scheduled recruitment.  A start time that falls
+ * on the next JST calendar day is prefixed with 明日 so a slot past
+ * midnight is not mistaken for a time that has already passed today.
+ */
+export function formatOteboStartLabel(value, now = new Date()) {
+  const time = formatOteboJstTime(value);
+  if (time === "不明") return time;
+  const targetDay = jstDayNumber(value);
+  const nowDay = jstDayNumber(now);
+  return targetDay !== null && nowDay !== null && targetDay - nowDay === 1
+    ? `明日 ${time}`
+    : time;
+}
+
 export function formatOteboRecruitmentMessage({
+  startAt,
   closingAt,
   duration = OTEBO_DURATION_NONE,
   mentionRoleId = null,
-  mentionEnabled = false,
+  mentionEnabled = true,
   note = "",
+  memberCount = null,
+  memberIds = null,
+  now = new Date(),
 } = {}) {
-  const mention = mentionEnabled && mentionRoleId ? ` <@&${mentionRoleId}>` : "";
+  const targetAt = startAt ?? closingAt;
+  const startLabel = formatOteboStartLabel(targetAt, now);
   const durationText = getOteboDurationText(duration);
   const normalizedNote = sanitizeOteboMentions(note);
+  const count = Array.isArray(memberIds) ? memberIds.length : memberCount;
   return [
-    `【雑談募集】${mention}`,
-    `${formatOteboJstTime(closingAt)}まで掲載される雑談の募集です。${durationText ? `(${durationText}予定)` : ""}`,
-    "下の参加ボタンが押されたら集合メンションが行われます。",
+    `【雑談募集】${mentionEnabled && mentionRoleId ? ` <@&${mentionRoleId}>` : ""}`,
+    `${startLabel}から${durationText}の雑談の募集です`,
+    `${startLabel}時点で2人以上の参加予定者がいたら集合メンションします。`,
+    count === null || count === undefined ? null : `現在の参加予定者数：${count}人`,
     normalizedNote ? `ひとこと：${normalizedNote}` : null,
+    "",
+    "ボタンを押してからのキャンセルも可能ですのでお気軽に押してみてください！",
   ].filter((line) => line !== null).join("\n");
 }
 
@@ -61,13 +91,31 @@ export function formatOteboSuccessNotice({
   roleId,
   duration = OTEBO_DURATION_NONE,
   note = "",
+  startAt = null,
+  now = new Date(),
 } = {}) {
   const lines = [`<@&${roleId}> 雑談募集が成立しました！VCへの参加お願いします！`];
+  if (startAt) lines.push(`開始時刻：${formatOteboStartLabel(startAt, now)}`);
   const durationText = getOteboDurationText(duration);
   const normalizedNote = sanitizeOteboMentions(note);
   if (durationText) lines.push(`通話時間：${durationText}`);
   if (normalizedNote) lines.push(`ひとこと：${normalizedNote}`);
   return lines.join("\n");
+}
+
+export function formatOteboFailureDm({
+  guildName,
+  startAt,
+  now = new Date(),
+} = {}) {
+  return [
+    `${guildName}からのお知らせです。`,
+    `${formatOteboStartLabel(startAt, now)}からの雑談募集は、参加予定者が集まらなかったため終了しました。`,
+    "今回は残念でしたが、また募集してみてくださいね。",
+    "ご参加もお待ちしています。",
+    "",
+    "※このDMはBotからの自動送信です。返信はできません。",
+  ].join("\n");
 }
 
 export function formatOteboVoiceStartedNotice() {

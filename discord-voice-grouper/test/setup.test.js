@@ -129,13 +129,13 @@ test("setup schema covers every supported feature and only catalog keys", () => 
   for (const schema of Object.values(SETUP_FEATURE_SCHEMAS)) {
     for (const field of schema.fields) assert.ok(ADMIN_CONFIGURATION_KEYS.has(field.key), field.key);
   }
-  for (const key of ["callWaitEnabled", "vcDmEnabled", "fukyoWeeklyThemeEnabled"]) {
+  for (const key of ["callWaitScheduledEnabled", "callWaitButtonEnabled", "vcDmEnabled", "fukyoWeeklyThemeEnabled"]) {
     const field = Object.values(SETUP_FEATURE_SCHEMAS).flatMap((schema) => schema.fields).find((item) => item.key === key);
     assert.equal(field.choices.length, 2);
   }
   assert.equal(validateSetupDraft("profile", {}, {}).ok, false);
   assert.equal(validateSetupDraft("profile", { profileIntroductionChannelId: "channel" }, {}).ok, true);
-  assert.equal(validateSetupDraft("callwait", { callWaitEnabled: false }, {}).ok, true);
+  assert.equal(validateSetupDraft("callwait", { callWaitScheduledEnabled: false, callWaitButtonEnabled: false }, {}).ok, true);
   const vcDmCurrent = { kokuchiEventTime: "21:00", kokuchiEventTimeConfigured: false };
   assert.equal(validateSetupDraft("vc_dm", {
     vcDmEnabled: true,
@@ -404,8 +404,8 @@ test("setup commit revalidates kept and selected resources with a forced fetch, 
 
   const hidden = await commitFixture({
     feature: "callwait",
-    patch: { callWaitEnabled: false },
-    settings: { callWaitEnabled: true, callWaitPromptChannelId: "prompt", callWaitNoticeChannelId: "notice", callWaitRoleId: "role" },
+    patch: { callWaitScheduledEnabled: false, callWaitButtonEnabled: false },
+    settings: { callWaitScheduledEnabled: true, callWaitButtonEnabled: true, callWaitPromptChannelId: "prompt", callWaitNoticeChannelId: "notice", callWaitRoleId: "role" },
     resources: {},
   });
   assert.equal((await hidden.commit).status, "completed");

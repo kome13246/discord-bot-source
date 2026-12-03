@@ -274,7 +274,8 @@ export function createSettingsApplyDispatcher({
           assertLease: context.assertLease,
         });
         if (reconcileResult?.status && reconcileResult.status !== "not-required" && reconcileResult.status !== "applied") return reconcileResult;
-        if (!settings.callWaitEnabled) return oteboRecruitmentPanelService?.removeOteboRecruitmentPanel?.(guild) ?? { status: "disabled" };
+        const buttonEnabled = typeof settings.callWaitButtonEnabled === "boolean" ? settings.callWaitButtonEnabled : settings.callWaitEnabled === true;
+        if (!buttonEnabled) return oteboRecruitmentPanelService?.removeOteboRecruitmentPanel?.(guild) ?? { status: "disabled" };
         return oteboRecruitmentPanelService?.ensureOteboRecruitmentPanel?.(guild) ?? { status: "applied" };
       });
     }
@@ -876,7 +877,9 @@ export function createSettingsApplyService({
         statusBoardOverride: feature === "status_board"
           ? { channelId: targetSettings.statusBoardChannelId ?? null }
           : null,
-        disabledFeatureSafe: (feature === "callwait" && targetSettings.callWaitEnabled !== true)
+        disabledFeatureSafe: (feature === "callwait"
+          && (typeof targetSettings.callWaitScheduledEnabled === "boolean" ? targetSettings.callWaitScheduledEnabled : targetSettings.callWaitEnabled === true) !== true
+          && (typeof targetSettings.callWaitButtonEnabled === "boolean" ? targetSettings.callWaitButtonEnabled : targetSettings.callWaitEnabled === true) !== true)
           || (feature === "vc_dm" && targetSettings.vcDmEnabled !== true),
       }) ?? await validationService.validateGuild({ guild: targetGuild, settings: targetSettings, feature });
       reports.push(report);

@@ -14,9 +14,9 @@ import { acquireMongoLease, releaseMongoLease } from "./mongo-lease-lock-store.j
 
 export const OTEBO_PANEL_BUTTON_CUSTOM_ID = "otebo_create";
 export const OTEBO_PANEL_TEXT = [
-  "下のボタンから募集を作成すると、募集内容と参加ボタンを含む匿名の募集メッセージが送信されます。",
-  "参加ボタンが押されると、参加者と募集作成者へ招集メンションが送られます。",
-  "成立しなかった募集は自動で削除されます。",
+  "下のボタンから募集を作成すると、開始時刻を指定した匿名の募集メッセージが送信されます。",
+  "開始時刻時点で参加予定者が2人以上集まっていたら、集合メンションが送られます。",
+  "成立しなかった募集は自動で削除され、結果はDMでお知らせします。",
 ].join("\n");
 
 const TEXT_CHANNEL_TYPES = new Set([ChannelType.GuildText, ChannelType.GuildAnnouncement]);

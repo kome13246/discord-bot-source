@@ -502,7 +502,9 @@ async function collectSnapshot(guild, dependencies, options = {}) {
     const failedGenerations = await readMany(models.CallWaitRoleGeneration, { guildId: guild.id, status: "failed", updatedAt: { $gte: new Date(now.getTime() - INCIDENT_LOOKBACK_MS) } }, { updatedAt: -1 }, 20);
     const activeButton = otebo.find((item) => item.sourceType === "button" && ["creating", "active", "closing", "merging", "auto_cancel_processing", "success_processing", "success_notified", "cleanup_pending", "published_unconfirmed", "voice_started_notified"].includes(item.status));
     const panelHiddenReasons = [];
-    if (settings?.callWaitEnabled !== true) panelHiddenReasons.push("call_wait_disabled");
+    const buttonEnabled = typeof settings?.callWaitButtonEnabled === "boolean" ? settings.callWaitButtonEnabled : settings?.callWaitEnabled === true;
+    const scheduledEnabled = typeof settings?.callWaitScheduledEnabled === "boolean" ? settings.callWaitScheduledEnabled : settings?.callWaitEnabled === true;
+    if (!buttonEnabled) panelHiddenReasons.push("call_wait_button_disabled");
     if (!settings?.callWaitRoleId) panelHiddenReasons.push("call_wait_role_not_configured");
     if (activeButton) panelHiddenReasons.push("button_recruitment_active");
     if (["evaluating", "role_granting", "closing"].includes(prompt?.lifecycleState)) panelHiddenReasons.push("call_wait_prompt_processing");
@@ -540,11 +542,13 @@ async function collectSnapshot(guild, dependencies, options = {}) {
     modules.recruitment = makeModule({
       key: "recruitment",
       label: "定時募集・ボタン募集",
-      summary: settings?.callWaitEnabled ? `定時募集有効 / 現在募集 ${prompt ? 1 : 0}件 / ボタン募集 ${otebo.length}件` : "定時募集は無効です。",
+      summary: `定時募集${scheduledEnabled ? "有効" : "無効"} / 現在募集 ${prompt ? 1 : 0}件 / ボタン募集${buttonEnabled ? "有効" : "無効"} ${otebo.length}件`,
       details: {
-        enabled: settings?.callWaitEnabled === true,
+        enabled: scheduledEnabled || buttonEnabled,
+        scheduledEnabled,
+        buttonEnabled,
         currentPrompt: prompt ? { messageId: prompt.messageId, lifecycleState: prompt.lifecycleState, memberCount: prompt.memberIds?.length ?? 0, targetAt: prompt.targetAt } : null,
-        otebo: otebo.map((item) => ({ id: item.id, sourceType: item.sourceType ?? (item.type === "immediate" ? "button" : "scheduled"), status: item.status, ownerId: item.ownerId ?? null, memberCount: item.memberIds?.length ?? 0, pendingConfirmationCount: Object.keys(item.pendingConfirmations ?? {}).length, targetAt: item.targetAt, publishedToNotice: item.publishedToNotice, roleGenerationId: item.roleGenerationId ?? null })),
+        otebo: otebo.map((item) => ({ id: item.id, sourceType: item.sourceType ?? (item.type === "immediate" ? "button" : "scheduled"), status: item.status, ownerId: item.ownerId ?? null, memberCount: item.memberIds?.length ?? 0, pendingConfirmationCount: Object.keys(item.pendingConfirmations ?? {}).length, targetAt: item.targetAt, repostedAt: item.repostedAt ?? null, roleGenerationId: item.roleGenerationId ?? null })),
         buttonRecruitmentSlot: settings?.oteboRecruitmentSlot ?? null,
         oteboPanel: panel ? { channelId: panel.channelId, messageId: panel.messageId, updatedAt: panel.updatedAt, discordMessageExists: panelPresence?.checked ? panelPresence.exists : null } : null,
         panelHiddenReasons,
@@ -552,7 +556,7 @@ async function collectSnapshot(guild, dependencies, options = {}) {
         staleCallWaitRoleGenerations: failedGenerations.slice(0, 20).map((item) => ({ generationId: item.generationId, status: item.status, sourceType: item.sourceType, sourceId: item.sourceId, lastError: item.lastError, updatedAt: item.updatedAt })),
       },
       issues,
-      disabled: settings?.callWaitEnabled !== true && otebo.length === 0,
+      disabled: !scheduledEnabled && !buttonEnabled && otebo.length === 0,
       inProgress: Boolean(prompt || otebo.length),
       availableActions: actions,
     });
