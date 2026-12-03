@@ -119,6 +119,19 @@ export function normalizeGuildSettings(settings = {}) {
     ? result.autoKokuchiSuccessMessage.slice(0, 2000) : null;
   result.autoKokuchiFailureMessage = typeof result.autoKokuchiFailureMessage === "string" && result.autoKokuchiFailureMessage
     ? result.autoKokuchiFailureMessage.slice(0, 2000) : null;
+  // Weekday-role mentions + newcomer role (weekday-newcomer-roles spec).
+  // The weekday map always carries all seven weekdays; null means the day
+  // has no registered role and its messages go out without a role mention.
+  const weekdayRolesRaw = result.autoKokuchiWeekdayRoleIds && typeof result.autoKokuchiWeekdayRoleIds === "object" && !Array.isArray(result.autoKokuchiWeekdayRoleIds)
+    ? result.autoKokuchiWeekdayRoleIds : {};
+  result.autoKokuchiWeekdayRoleIds = Object.fromEntries(
+    ["日", "月", "火", "水", "木", "金", "土"].map((day) => [
+      day,
+      typeof weekdayRolesRaw[day] === "string" && /^\d{5,25}$/.test(weekdayRolesRaw[day]) ? weekdayRolesRaw[day] : null,
+    ]),
+  );
+  result.autoKokuchiNewcomerRoleId = typeof result.autoKokuchiNewcomerRoleId === "string" && /^\d{5,25}$/.test(result.autoKokuchiNewcomerRoleId)
+    ? result.autoKokuchiNewcomerRoleId : null;
   const mentionRoles = result.kokuchiMentionRoleIds
     ?? result.kokuchiGatheringReminderRoleIds
     ?? [result.kokuchiMentionRoleId, result.kokuchiGatheringReminderRoleId];

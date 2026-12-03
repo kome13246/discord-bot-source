@@ -152,6 +152,87 @@ export function buildAutoKokuchiAdminNotice({ eventAt = null } = {}) {
   ].join("\n");
 }
 
+const DISCORD_ID_PATTERN = /^\d{5,25}$/;
+
+/**
+ * Normalizes the weekday -> role ID map used by the weekday-role mentions
+ * (spec: weekday-newcomer-roles-spec-2026-12-03.md §A). Accepts a plain
+ * object keyed by weekday characters; every weekday ends up present with
+ * either a valid Discord ID or null (unregistered = no mention, which is a
+ * regular state, not an error).
+ */
+export function normalizeAutoKokuchiWeekdayRoleIds(value) {
+  const source = value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  const normalized = {};
+  for (const day of AUTO_KOKUCHI_WEEKDAYS) {
+    const candidate = source[day];
+    normalized[day] = typeof candidate === "string" && DISCORD_ID_PATTERN.test(candidate) ? candidate : null;
+  }
+  return normalized;
+}
+
+/** Role ID registered for a weekday character, or null when unregistered. */
+export function resolveAutoKokuchiWeekdayRoleId(weekdayRoleIds, weekday) {
+  if (!AUTO_KOKUCHI_WEEKDAYS.includes(weekday)) return null;
+  const normalized = normalizeAutoKokuchiWeekdayRoleIds(weekdayRoleIds);
+  return normalized[weekday];
+}
+
+/** Normalizes a single optional Discord ID setting (or null). */
+export function normalizeAutoKokuchiRoleId(value) {
+  return typeof value === "string" && DISCORD_ID_PATTERN.test(value) ? value : null;
+}
+
+/**
+ * Builds the ordered, deduplicated role IDs mentioned by a kokuchi message
+ * under the weekday-role rules: the weekday role first, then the newcomer
+ * role when the caller asks for it (auto publications only; manual /kokuchi
+ * never mentions or consumes the newcomer role). Unregistered pieces are
+ * simply omitted, so an empty result means the message goes out with no
+ * role mention at all.
+ */
+export function buildKokuchiMentionRoleIds({ settings = null, weekday = null, includeNewcomer = false } = {}) {
+  const roleIds = [];
+  const weekdayRoleId = resolveAutoKokuchiWeekdayRoleId(settings?.autoKokuchiWeekdayRoleIds, weekday);
+  if (weekdayRoleId) roleIds.push(weekdayRoleId);
+  if (includeNewcomer) {
+    const newcomerRoleId = normalizeAutoKokuchiRoleId(settings?.autoKokuchiNewcomerRoleId);
+    if (newcomerRoleId && !roleIds.includes(newcomerRoleId)) roleIds.push(newcomerRoleId);
+  }
+  return roleIds;
+}
+
+/** "火曜日" style label for any weekday character; null for anything else. */
+export function formatAutoKokuchiWeekdayLabel(weekday) {
+  return AUTO_KOKUCHI_WEEKDAYS.includes(weekday) ? `${weekday}曜日` : null;
+}
+
+/**
+ * Extracts the snapshot of newcomer-role holder IDs at announcement time.
+ * Members are discord.js-like objects; bots and malformed entries are
+ * dropped and IDs are deduplicated.
+ */
+export function buildNewcomerRoleSnapshot(members) {
+  const ids = new Set();
+  for (const member of Array.isArray(members) ? members : []) {
+    if (!member?.id || member.user?.bot) continue;
+    ids.add(String(member.id));
+  }
+  return [...ids];
+}
+
+/**
+ * Whether a reservation's newcomer snapshot should be consumed (roles
+ * removed) now: only auto reservations with a recorded snapshot that has
+ * not been consumed yet. Cancelled events never reach the gathering
+ * reminder's "sent" transition, so they never consume the snapshot.
+ */
+export function shouldConsumeNewcomerSnapshot(reservation) {
+  if (!reservation || reservation.source !== "auto") return false;
+  if (!Array.isArray(reservation.newcomerSnapshotMemberIds) || reservation.newcomerSnapshotMemberIds.length === 0) return false;
+  return !reservation.newcomerRoleRemovedAt;
+}
+
 /** Whether an announcement datetime is inside the auto-reservation window. */
 export function isWithinAutoKokuchiWindow(announcementAt, now = new Date()) {
   if (!(announcementAt instanceof Date) || !Number.isFinite(announcementAt.getTime())) return false;

@@ -43,6 +43,8 @@ export const ADMIN_CONFIGURATION_CATALOG = Object.freeze([
   "autoKokuchiSuccessMessage",
   "autoKokuchiFailureMessage",
   "autoKokuchiResultChannelId",
+  "autoKokuchiWeekdayRoleIds",
+  "autoKokuchiNewcomerRoleId",
   "vcDmEnabled",
   "vcDmPanelChannelId",
   "vcDmTargetCategoryId",

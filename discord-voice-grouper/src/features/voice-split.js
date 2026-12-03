@@ -893,11 +893,17 @@ export function createVoiceSplitFeature(dependencies) {
     console.log(`Startup split sessions restored: ${restored}`);
   }
   
-  function formatKokuchiMessage({ weekday, overviewChannelId }) {
+  function formatKokuchiMessage({ weekday, overviewChannelId, mentionRoleIds = [] }) {
     const eventTime = normalizeKokuchiEventTime(arguments[0]?.eventTime) ?? "21:00";
-    const weekdayLabel = weekday === "土" ? "土曜日" : "火曜日";
+    // Weekday-role spec: the label follows the given weekday for all seven
+    // days. Unknown values keep the historical Tuesday fallback.
+    const weekdayLabel = ["日", "月", "火", "水", "木", "金", "土"].includes(weekday) ? `${weekday}曜日` : "火曜日";
+    const roleMentions = (Array.isArray(mentionRoleIds) ? mentionRoleIds : [])
+      .filter((roleId) => typeof roleId === "string" && roleId.length > 0)
+      .map((roleId) => `<@&${roleId}>`)
+      .join(" ");
     const lines = [
-      `<@&1506629235438129323> 本日は${weekdayLabel}！`,
+      `${roleMentions ? `${roleMentions} ` : ""}本日は${weekdayLabel}！`,
       `${normalizeKokuchiEventTime(eventTime) ?? "21:00"}から会話練習会です！`,
       `（概要は <#${overviewChannelId}> から）`,
     ];
@@ -5579,7 +5585,7 @@ export function createVoiceSplitFeature(dependencies) {
     function formatSettings(settings) {
       const text = formatLegacySettings(settings);
       if (!settings) return text;
-      return `${text}\n\n【布教テーマ】\n投稿先: ${settings.fukyoThemeChannelId ? `<#${settings.fukyoThemeChannelId}>` : "未設定"}\n自動投稿: ${settings.fukyoWeeklyThemeEnabled ? "有効" : "無効"}\n登録数: ${settings.fukyoThemes?.length ?? 0}\n\n【プロフィール】\n自己紹介チャンネル: ${settings.profileIntroductionChannelId ? `<#${settings.profileIntroductionChannelId}>` : "未設定"}\n\n【宣言】\nボタン設置先: ${settings.sengenPanelChannelId ? `<#${settings.sengenPanelChannelId}>` : "未設定"}\n公開先: ${settings.sengenPostChannelId ? `<#${settings.sengenPostChannelId}>` : "未設定"}\n概要チャンネル: ${settings.sengenOverviewChannelId ? `<#${settings.sengenOverviewChannelId}>` : "未設定"}\n\n【VCコントロール】\n対象カテゴリ: ${settings.vcControlCategoryId ? `<#${settings.vcControlCategoryId}>` : "未設定"}\n通知ロール: ${settings.vcControlNotifyRoleId ? `<@&${settings.vcControlNotifyRoleId}>` : "未設定"}\n退出予定通知を残す: ${settings.voiceExitScheduleKeepMessage !== false ? "はい" : "いいえ"}\n\n【リアルタイムチャット】\nカテゴリ: ${settings.rtcCategoryId ? `<#${settings.rtcCategoryId}>` : "未設定"}\n親VC: ${settings.rtcParentChannelId ? `<#${settings.rtcParentChannelId}>` : "未設定"}\nVC移動受付CH: ${settings.rtcReceptionChannelId ? `<#${settings.rtcReceptionChannelId}>` : "未設定"}\n利用中ロール: ${settings.rtcActiveRoleId ? `<@&${settings.rtcActiveRoleId}>` : "未設定"}\n\n【みんなで交換日記】\n機能: ${settings.diaryEnabled ? "有効" : "無効"}\n日記CH: ${settings.diaryChannelId ? `<#${settings.diaryChannelId}>` : "未設定"}\n受付CH: ${settings.diaryReceptionChannelId ? `<#${settings.diaryReceptionChannelId}>` : "未設定"}\n参加者ロール: ${settings.diaryParticipantRoleId ? `<@&${settings.diaryParticipantRoleId}>` : "未設定"}\n1日の最大指名人数: ${settings.diaryMaxDaily ?? 1}\n最低再指名間隔: ${settings.diaryMinIntervalDays ?? 5}日`;
+      return `${text}\n\n【布教テーマ】\n投稿先: ${settings.fukyoThemeChannelId ? `<#${settings.fukyoThemeChannelId}>` : "未設定"}\n自動投稿: ${settings.fukyoWeeklyThemeEnabled ? "有効" : "無効"}\n登録数: ${settings.fukyoThemes?.length ?? 0}\n\n【プロフィール】\n自己紹介チャンネル: ${settings.profileIntroductionChannelId ? `<#${settings.profileIntroductionChannelId}>` : "未設定"}\n\n【宣言】\nボタン設置先: ${settings.sengenPanelChannelId ? `<#${settings.sengenPanelChannelId}>` : "未設定"}\n公開先: ${settings.sengenPostChannelId ? `<#${settings.sengenPostChannelId}>` : "未設定"}\n概要チャンネル: ${settings.sengenOverviewChannelId ? `<#${settings.sengenOverviewChannelId}>` : "未設定"}\n\n【VCコントロール】\n対象カテゴリ: ${settings.vcControlCategoryId ? `<#${settings.vcControlCategoryId}>` : "未設定"}\n通知ロール: ${settings.vcControlNotifyRoleId ? `<@&${settings.vcControlNotifyRoleId}>` : "未設定"}\n退出予定通知を残す: ${settings.voiceExitScheduleKeepMessage !== false ? "はい" : "いいえ"}\n\n【リアルタイムチャット】\nカテゴリ: ${settings.rtcCategoryId ? `<#${settings.rtcCategoryId}>` : "未設定"}\n親VC: ${settings.rtcParentChannelId ? `<#${settings.rtcParentChannelId}>` : "未設定"}\nVC移動受付CH: ${settings.rtcReceptionChannelId ? `<#${settings.rtcReceptionChannelId}>` : "未設定"}\n利用中ロール: ${settings.rtcActiveRoleId ? `<@&${settings.rtcActiveRoleId}>` : "未設定"}\n\n【みんなで交換日記】\n機能: ${settings.diaryEnabled ? "有効" : "無効"}\n日記CH: ${settings.diaryChannelId ? `<#${settings.diaryChannelId}>` : "未設定"}\n受付CH: ${settings.diaryReceptionChannelId ? `<#${settings.diaryReceptionChannelId}>` : "未設定"}\n参加者ロール: ${settings.diaryParticipantRoleId ? `<@&${settings.diaryParticipantRoleId}>` : "未設定"}\n1日の最大指名人数: ${settings.diaryMaxDaily ?? 1}\n最低再指名間隔: ${settings.diaryMinIntervalDays ?? 5}日\n\n【定期イベント自動化】\n有効: ${settings.autoKokuchiEnabled ? "有効" : "無効"}\n実施曜日: ${(settings.autoKokuchiDays ?? []).join("、") || "未設定"}\n告知時刻: ${settings.autoKokuchiAnnounceTime ?? "未設定"}\n管理者ロール: ${settings.autoKokuchiAdminRoleId ? `<@&${settings.autoKokuchiAdminRoleId}>` : "未設定"}\n管理者予告の送信先: ${settings.autoKokuchiAdminChannelId ? `<#${settings.autoKokuchiAdminChannelId}>` : "運用ログチャンネル"}\n自動実行の結果送信先: ${settings.autoKokuchiResultChannelId ? `<#${settings.autoKokuchiResultChannelId}>` : "集合VCに紐づくチャンネル"}\n曜日別ロール: ${["月", "火", "水", "木", "金", "土", "日"].map((day) => `${day}=${settings.autoKokuchiWeekdayRoleIds?.[day] ? `<@&${settings.autoKokuchiWeekdayRoleIds[day]}>` : "なし"}`).join(" ")}\n新規用ロール: ${settings.autoKokuchiNewcomerRoleId ? `<@&${settings.autoKokuchiNewcomerRoleId}>` : "未設定"}`;
     }
   
     async function persistSplitParticipantMemberIds(sessionId, participantMemberIds) {

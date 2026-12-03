@@ -2,11 +2,14 @@ import {
   AUTO_KOKUCHI_START_CHECK_TYPE,
   buildAutoKokuchiAdminNotice,
   buildAutoKokuchiFailureMessage,
+  buildKokuchiMentionRoleIds,
+  buildNewcomerRoleSnapshot,
   classifyAutoKokuchiStart,
   formatAutoKokuchiMessage,
   getAutoKokuchiWeekdayChar,
   getNextAutoKokuchiAnnouncementAt,
   isWithinAutoKokuchiWindow,
+  shouldConsumeNewcomerSnapshot,
 } from "../auto-kokuchi-utils.js";
 
 export function createKokuchiFeature(dependencies) {
@@ -996,9 +999,20 @@ export function createKokuchiFeature(dependencies) {
       return;
     }
   
-    const roleIds = Array.isArray(claimed.kokuchiMentionRoleIds)
-      ? claimed.kokuchiMentionRoleIds.filter(Boolean)
-      : [];
+    // Weekday-role + newcomer-role mentions (weekday-newcomer-roles spec):
+    // this message no longer uses kokuchiMentionRoleIds. The weekday role
+    // follows the event's weekday, and the newcomer role is added only when
+    // the event belongs to an auto reservation.
+    const reminderReservation = claimed.kokuchiEventId
+      ? await KokuchiReservation.findOne({ guildId: guild.id, reservationId: claimed.kokuchiEventId }).lean().catch(() => null)
+      : null;
+    const eventWeekday = claimed.lastKokuchiWeekday
+      ?? getAutoKokuchiWeekdayChar(new Date(claimed.kokuchiEventAt));
+    const roleIds = buildKokuchiMentionRoleIds({
+      settings,
+      weekday: eventWeekday,
+      includeNewcomer: reminderReservation?.source === "auto",
+    });
     const gatheringVoiceChannelId = getGatheringVcUnlockChannelId(claimed);
   
     if (!gatheringVoiceChannelId) {
@@ -1034,7 +1048,7 @@ export function createKokuchiFeature(dependencies) {
   
     const message = await channel.send({
       content:
-        `${roleMentions} 会話練習会の集合が開始しました！ ` +
+        `${roleMentions ? `${roleMentions} ` : ""}会話練習会の集合が開始しました！ ` +
         `<#${gatheringVoiceChannelId}> からぜひご参加ください！5分後に締め切られます`,
       allowedMentions: { roles: roleIds },
     }).catch((error) => {
@@ -1083,6 +1097,32 @@ export function createKokuchiFeature(dependencies) {
         },
       },
     });
+
+    // Newcomer one-shot consumption (weekday-newcomer-roles spec §B): the
+    // gathering reminder has now been sent, so the snapshotted members lose
+    // the newcomer role regardless of whether they attended. Events that
+    // were canceled never reach this "sent" transition and never consume.
+    if (shouldConsumeNewcomerSnapshot(reminderReservation)) {
+      await consumeNewcomerSnapshot(guild, reminderReservation)
+        .catch((error) => logRecoverableError("Failed to consume newcomer role snapshot after gathering reminder", error));
+    }
+  }
+
+  async function consumeNewcomerSnapshot(guild, reservation) {
+    const settings = await getGuildSettings(guild.id).catch(() => null);
+    const roleId = settings?.autoKokuchiNewcomerRoleId;
+    if (!roleId) return;
+    for (const memberId of reservation.newcomerSnapshotMemberIds) {
+      const member = guild.members.cache.get(memberId)
+        ?? await guild.members.fetch(memberId).catch(() => null);
+      if (!member?.roles?.cache?.has(roleId)) continue;
+      await member.roles.remove(roleId, "新規用ロールの初回告知完了に伴う解除")
+        .catch((error) => logRecoverableError("Failed to remove newcomer role after first auto kokuchi", error));
+    }
+    await KokuchiReservation.updateOne(
+      { guildId: guild.id, reservationId: reservation.reservationId },
+      { $set: { newcomerRoleRemovedAt: new Date() } },
+    );
   }
   
   async function applyGatheringVcUnlock(guildId) {
@@ -1890,11 +1930,38 @@ export function createKokuchiFeature(dependencies) {
       expectedRevision: kokuchiEventRevision,
     });
     if (!beforeDiscord.valid) throw new Error("Kokuchi event was canceled before publication.");
+    // Weekday-role + newcomer-role mentions (weekday-newcomer-roles spec):
+    // the mentioned roles follow the event's weekday, and the newcomer role
+    // is added only for publications that belong to an auto reservation.
+    // Manual /kokuchi never mentions (or consumes) the newcomer role.
+    let publicationSource = null;
+    if (kokuchiEventId) {
+      publicationSource = await KokuchiReservation.findOne({ guildId: guild.id, reservationId: kokuchiEventId }).lean().catch(() => null);
+    }
+    const isAutoPublication = publicationSource?.source === "auto";
+    const mentionRoleIds = buildKokuchiMentionRoleIds({
+      settings: currentSettings,
+      weekday,
+      includeNewcomer: isAutoPublication,
+    });
+    // Snapshot the newcomer-role holders at announcement time. Only the
+    // snapshotted members lose the role after this event's gathering
+    // reminder; members who join later keep it for the next announcement.
+    let newcomerSnapshotMemberIds = null;
+    if (isAutoPublication && currentSettings?.autoKokuchiNewcomerRoleId) {
+      try {
+        const members = await guild.members.fetch();
+        const holders = [...members.values()].filter((member) => member.roles?.cache?.has(currentSettings.autoKokuchiNewcomerRoleId));
+        newcomerSnapshotMemberIds = buildNewcomerRoleSnapshot(holders);
+      } catch (error) {
+        logRecoverableError("Failed to snapshot newcomer role holders at kokuchi publication", error);
+      }
+    }
     postedAt = new Date();
     publicationAttempted = true;
     postedMessage = await sendChannel.send({
-      content: formatKokuchiMessage({ weekday, overviewChannelId: overviewChannel.id, eventTime: currentSettings?.kokuchiEventTime }),
-      allowedMentions: { roles: ["1506629235438129323"] },
+      content: formatKokuchiMessage({ weekday, overviewChannelId: overviewChannel.id, eventTime: currentSettings?.kokuchiEventTime, mentionRoleIds }),
+      allowedMentions: { roles: mentionRoleIds },
     });
     const afterDiscord = await getKokuchiActionGuard({
       guildId: guild.id,
@@ -1973,6 +2040,10 @@ export function createKokuchiFeature(dependencies) {
            gatheringVcUnlockChannelId: eventGatheringVcChannelId,
             gatheringVcRestoreEventId: kokuchiEventId,
             gatheringVcRestoreEventRevision: kokuchiEventRevision ?? 0,
+            ...(newcomerSnapshotMemberIds ? {
+              newcomerSnapshotMemberIds,
+              newcomerSnapshotAt: postedAt,
+            } : {}),
             gatheringVcUnlockState: unlockAt.getTime() > postedAt.getTime() ? "pending" : "skipped",
             gatheringVcRestorePending: false,
             gatheringVcRestoreStatus: "not_required",
@@ -1999,7 +2070,8 @@ export function createKokuchiFeature(dependencies) {
     // auto-created reservation get a start-of-event headcount check. Manual
     // /kokuchi publications keep their fully manual flow.
     if (kokuchiEventId) {
-      const sourceReservation = await KokuchiReservation.findOne({ guildId: guild.id, reservationId: kokuchiEventId }).lean().catch(() => null);
+      const sourceReservation = publicationSource
+        ?? await KokuchiReservation.findOne({ guildId: guild.id, reservationId: kokuchiEventId }).lean().catch(() => null);
       if (sourceReservation?.source === "auto") {
         await scheduleAutoKokuchiStartCheck(guild, {
           eventId: kokuchiEventId,

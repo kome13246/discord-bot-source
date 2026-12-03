@@ -49,7 +49,10 @@ test("集合リマインダーは設定値を使い、送信前に原子的に�
   assert.doesNotMatch(source, /KOKUCHI_GATHERING_REMINDER_VOICE_CHANNEL_ID/);
   assert.match(source, /transitionKokuchiGatheringReminder\(\{[\s\S]*toState: "sending"/);
   assert.match(source, /getGatheringVcUnlockChannelId\(claimed\)/);
-  assert.match(source, /claimed\.kokuchiMentionRoleIds/);
+  // Weekday-newcomer-roles spec: mentions are resolved from the event's
+  // weekday, not from the legacy kokuchiMentionRoleIds setting.
+  assert.match(source, /claimed\.lastKokuchiWeekday/);
+  assert.match(source, /buildKokuchiMentionRoleIds/);
 });
 
 test("告知時刻から算出した処理は再起動時に未確認として扱い、重複再送しない", async () => {
@@ -118,15 +121,18 @@ test("split cancellation restores pending gathering VC permissions and remove-ro
   assert.match(remove, /fullyFailed/);
 });
 
-test("kokuchi publication keeps only the fixed role mention while the five-minute reminder uses configured role mentions", async () => {
+test("kokuchi publication and the five-minute reminder both use weekday-role mentions", async () => {
   const source = await readBotImplementationSource();
   const publication = source.slice(source.indexOf("async function publishKokuchi"), source.indexOf("async function scheduleKokuchiReservation"));
   const reminder = source.slice(source.indexOf("async function sendKokuchiGatheringReminder"), source.indexOf("async function applyGatheringVcUnlock"));
   const message = source.slice(source.indexOf("function formatKokuchiMessage"), source.indexOf("function formatSplitStartAnnouncement"));
 
-  assert.doesNotMatch(publication, /mentionRoleIds/);
-  assert.match(publication, /allowedMentions: \{ roles: \["1506629235438129323"\] \}/);
-  assert.match(reminder, /roleIds/);
+  // Weekday-newcomer-roles spec: no fixed role ID remains anywhere.
+  assert.doesNotMatch(source, /1506629235438129323/);
+  assert.match(publication, /buildKokuchiMentionRoleIds/);
+  assert.match(publication, /mentionRoleIds/);
+  assert.match(publication, /allowedMentions: \{ roles: mentionRoleIds \}/);
+  assert.match(reminder, /buildKokuchiMentionRoleIds/);
   assert.match(reminder, /allowedMentions: \{ roles: roleIds \}/);
-  assert.match(message, /<@&1506629235438129323>/);
+  assert.match(message, /mentionRoleIds = \[\]/);
 });

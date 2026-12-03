@@ -224,7 +224,15 @@ export const settingCommand = new SlashCommandBuilder()
       .addChannelOption((option) => option.setName("result_channel").setDescription("自動実行時の振り分け結果・タイマー・終了通知の送信先（手動 /splitvc には影響しません）").addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setRequired(false))
       .addChannelOption((option) => option.setName("review_send_channel").setDescription("会話練習会の感想を運営へ送るチャンネル（/setting forms と同じ保存先）").addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement).setRequired(false))
       .addStringOption((option) => option.setName("success_message").setDescription("招集成功時に送るメッセージ（{date} {weekday} {event_time} {count} が使えます）").setMaxLength(2000).setRequired(false))
-      .addStringOption((option) => option.setName("failure_message").setDescription("1人以下で不成立の時に送るメッセージ").setMaxLength(2000).setRequired(false)),
+      .addStringOption((option) => option.setName("failure_message").setDescription("1人以下で不成立の時に送るメッセージ").setMaxLength(2000).setRequired(false))
+      .addRoleOption((option) => option.setName("monday_role").setDescription("月曜日の告知・集合開始メッセージでメンションするロール（未指定の曜日はメンションなし）").setRequired(false))
+      .addRoleOption((option) => option.setName("tuesday_role").setDescription("火曜日の告知・集合開始メッセージでメンションするロール").setRequired(false))
+      .addRoleOption((option) => option.setName("wednesday_role").setDescription("水曜日の告知・集合開始メッセージでメンションするロール").setRequired(false))
+      .addRoleOption((option) => option.setName("thursday_role").setDescription("木曜日の告知・集合開始メッセージでメンションするロール").setRequired(false))
+      .addRoleOption((option) => option.setName("friday_role").setDescription("金曜日の告知・集合開始メッセージでメンションするロール").setRequired(false))
+      .addRoleOption((option) => option.setName("saturday_role").setDescription("土曜日の告知・集合開始メッセージでメンションするロール").setRequired(false))
+      .addRoleOption((option) => option.setName("sunday_role").setDescription("日曜日の告知・集合開始メッセージでメンションするロール").setRequired(false))
+      .addRoleOption((option) => option.setName("newcomer_role").setDescription("新規参加者に自動付与し、初回の自動告知でのみメンションするロール").setRequired(false)),
   )
   .addSubcommand((subcommand) =>
     subcommand
