@@ -118,8 +118,14 @@ export function createGuildOperationsFeature(dependencies) {
     }
   }
 
+  function isCallWaitButtonEnabled(settings) {
+    return typeof settings?.callWaitButtonEnabled === "boolean"
+      ? settings.callWaitButtonEnabled
+      : settings?.callWaitEnabled === true;
+  }
+
   async function isOteboRecruitmentPanelDisplayAllowed(guild, settings) {
-    if (settings?.callWaitEnabled !== true) return false;
+    if (!isCallWaitButtonEnabled(settings)) return false;
     if (!settings?.callWaitRoleId || !settings?.callWaitNoticeChannelId) return false;
     const callWaitRole = guild.roles.cache?.get(settings.callWaitRoleId)
       ?? await guild.roles.fetch(settings.callWaitRoleId).catch(() => null);
@@ -136,7 +142,7 @@ export function createGuildOperationsFeature(dependencies) {
     ) return false;
     const activeButton = Object.values(settings?.oteboRecruitments ?? {}).some((recruitment) => (
       recruitment
-      && recruitment.type !== OTEBO_TYPE_SCHEDULED
+      && (recruitment.type !== OTEBO_TYPE_SCHEDULED || recruitment.sourceType === "button")
       && ["creating", "active", "closing", "merging", "auto_cancel_processing", "success_processing", "success_notified", "cleanup_pending", "published_unconfirmed"].includes(recruitment.status)
     ));
     if (activeButton) return false;
@@ -1072,7 +1078,8 @@ export function createGuildOperationsFeature(dependencies) {
   }
   
   async function handleCallWaitSetting(interaction) {
-    const callWaitEnabled = interaction.options.getBoolean("call_wait_enabled", false);
+    const callWaitScheduledEnabled = interaction.options.getBoolean("call_wait_scheduled_enabled", false);
+    const callWaitButtonEnabled = interaction.options.getBoolean("call_wait_button_enabled", false);
     const callWaitRole = interaction.options.getRole("call_wait_role", false);
     const bosyuMentionRole = interaction.options.getRole("bosyu_mention_role", false);
     const callWaitPromptChannel = interaction.options.getChannel(
@@ -1088,14 +1095,14 @@ export function createGuildOperationsFeature(dependencies) {
       false,
     );
     const callWaitIntervalMinutes = interaction.options.getInteger("call_wait_interval_minutes", false);
-    const oteboQuickConfirmSeconds = interaction.options.getInteger(
-      "otebo_quick_confirm_seconds",
-      false,
-    );
     const patch = {};
-  
-    if (callWaitEnabled !== null) {
-      patch.callWaitEnabled = callWaitEnabled;
+
+    if (callWaitScheduledEnabled !== null) {
+      patch.callWaitScheduledEnabled = callWaitScheduledEnabled;
+    }
+
+    if (callWaitButtonEnabled !== null) {
+      patch.callWaitButtonEnabled = callWaitButtonEnabled;
     }
   
     if (callWaitRole) {
@@ -1125,10 +1132,6 @@ export function createGuildOperationsFeature(dependencies) {
     }
   
   
-    if (oteboQuickConfirmSeconds !== null) {
-      patch.oteboQuickConfirmSeconds = oteboQuickConfirmSeconds;
-    }
-  
     if (Object.keys(patch).length === 0) {
       await replyOrFollowUp(interaction, {
         content: "変更する通話待機システム設定を1つ以上指定してください。",
@@ -1139,13 +1142,17 @@ export function createGuildOperationsFeature(dependencies) {
   
     const currentSettings = await getGuildSettings(interaction.guildId);
     const prospectiveSettings = { ...currentSettings, ...patch };
+    const prospectiveButtonEnabled = typeof prospectiveSettings.callWaitButtonEnabled === "boolean"
+      ? prospectiveSettings.callWaitButtonEnabled
+      : prospectiveSettings.callWaitEnabled === true;
     if (
-      callWaitEnabled === true
+      callWaitButtonEnabled === true
       || ((callWaitNoticeChannel || callWaitRole || bosyuMentionRole)
+        && prospectiveButtonEnabled
         && prospectiveSettings.callWaitRoleId
         && getCallWaitNoticeChannelId(prospectiveSettings))
     ) {
-      const validation = await validateOteboSettings(interaction.guild, prospectiveSettings, { mentionBosyu: false });
+      const validation = await validateOteboSettings(interaction.guild, prospectiveSettings, {});
       if (!validation.ok) {
         await replyOrFollowUp(interaction, { content: validation.reason, flags: MessageFlags.Ephemeral });
         return;

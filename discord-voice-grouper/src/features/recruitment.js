@@ -73,6 +73,7 @@ export function createRecruitmentFeature(dependencies) {
     finishAction,
     formatButtonRecruitmentMessage,
     formatButtonSuccessNotice,
+    formatOteboFailureDm,
     getGuildSettings,
     getInterestCooldownSeconds,
     getKokuchiActionGuard,
@@ -244,8 +245,8 @@ export function createRecruitmentFeature(dependencies) {
   
   async function handleOteboCreateButton(interaction) {
     const settings = await getGuildSettings(interaction.guildId);
-    const existing = findActiveButtonOteboRecruitment(settings);
-  
+    const existing = findAnyActiveButtonRecruitment(settings);
+
     if (existing) {
       await interaction.reply({
         content: BUTTON_RECRUITMENT_CONFLICT_MESSAGE,
@@ -307,14 +308,10 @@ export function createRecruitmentFeature(dependencies) {
   
     const [value] = interaction.values;
   
-    if (field === "type") {
-      draft.type = value === OTEBO_TYPE_IMMEDIATE ? OTEBO_TYPE_IMMEDIATE : OTEBO_TYPE_SCHEDULED;
-    } else if (field === "target_at") {
+    if (field === "target_at") {
       draft.targetAt = value;
     } else if (field === "duration") {
       draft.duration = normalizeOteboDuration(value);
-    } else if (field === "mention") {
-      draft.mentionBosyu = value === "yes";
     }
   
     oteboDrafts.set(key, draft);
@@ -522,14 +519,14 @@ export function createRecruitmentFeature(dependencies) {
       || targetAt.getTime() <= Date.now()
       || !availableTimeOptions.some((option) => option.value === draft.targetAt)
     ) {
-      return { ok: false, keepDraft: true, draft, reason: "掲載終了時刻は現在より後の時刻を選択してください。" };
+      return { ok: false, keepDraft: true, draft, reason: "開始時刻は現在より後の時刻を選択してください。" };
     }
   
     let settings = await getGuildSettings(interaction.guildId);
-    if (settings?.callWaitEnabled !== true) {
-      return { ok: false, keepDraft: true, draft, reason: "通話待機システムが無効です。管理者に有効化を依頼してください。" };
+    if (!isCallWaitButtonEnabled(settings)) {
+      return { ok: false, keepDraft: true, draft, reason: "ボタン募集が無効です。管理者に有効化を依頼してください。" };
     }
-    if (findActiveButtonOteboRecruitment(settings)) {
+    if (findAnyActiveButtonRecruitment(settings)) {
       return { ok: false, keepDraft: false, reason: BUTTON_RECRUITMENT_CONFLICT_MESSAGE };
     }
   
@@ -540,7 +537,7 @@ export function createRecruitmentFeature(dependencies) {
     let claimedSlot = null;
     try {
       settings = await getGuildSettings(interaction.guildId);
-      if (settings?.callWaitEnabled !== true || findActiveButtonOteboRecruitment(settings)) {
+      if (!isCallWaitButtonEnabled(settings) || findAnyActiveButtonRecruitment(settings)) {
         return { ok: false, keepDraft: false, reason: BUTTON_RECRUITMENT_CONFLICT_MESSAGE };
       }
       const configured = await validateOteboSettings(interaction.guild, settings, draft);
@@ -567,21 +564,22 @@ export function createRecruitmentFeature(dependencies) {
         id: createOteboRecruitmentId(),
         ownerId: interaction.user.id,
         sourceType: "button",
-        type: OTEBO_TYPE_IMMEDIATE,
+        type: OTEBO_TYPE_SCHEDULED,
         targetAt: targetAt.toISOString(),
         duration: normalizeButtonDuration(draft.duration),
-        mentionBosyu: draft.mentionBosyu === true,
+        mentionBosyu: true,
         note: normalizeButtonNote(note),
         channelId: configured.noticeChannel.id,
         messageId: null,
         noticeChannelId: configured.noticeChannel.id,
-        previewChannelId: null,
-        publishedToNotice: true,
+        repostedAt: null,
+        repostAt: targetAt.getTime() - Date.now() > OTEBO_SCHEDULED_NOTICE_LEAD_MS
+          ? new Date(targetAt.getTime() - OTEBO_SCHEDULED_NOTICE_LEAD_MS).toISOString()
+          : null,
         memberIds: [interaction.user.id],
         pendingConfirmations: {},
         status: "active",
         createdAt: new Date().toISOString(),
-        quickConfirmSeconds: getOteboQuickConfirmSeconds(settings),
       };
       const draftMenu = {
         applicationId: draft.menuApplicationId,
@@ -665,7 +663,12 @@ export function createRecruitmentFeature(dependencies) {
       return;
     }
   
-    if (recruitment.type !== OTEBO_TYPE_IMMEDIATE) {
+    if (recruitment.type === OTEBO_TYPE_IMMEDIATE) {
+      await handleOteboImmediateJoin(interaction, settings, recruitment);
+      return;
+    }
+
+    if (recruitment.type !== OTEBO_TYPE_SCHEDULED || recruitment.sourceType !== "button") {
       await interaction.reply({
         content: "この募集形式は現在利用できません。常設パネルからボタン募集を作成してください。",
         flags: MessageFlags.Ephemeral,
@@ -687,11 +690,6 @@ export function createRecruitmentFeature(dependencies) {
         content: "すでに参加希望を受け付けています。キャンセルする場合はメッセージ下のキャンセルボタンから行えます。",
         flags: MessageFlags.Ephemeral,
       });
-      return;
-    }
-  
-    if (recruitment.type === OTEBO_TYPE_IMMEDIATE) {
-      await handleOteboImmediateJoin(interaction, settings, recruitment);
       return;
     }
   
@@ -944,7 +942,12 @@ export function createRecruitmentFeature(dependencies) {
     userId,
     response,
   }) {
-    if (recruitment?.type === OTEBO_TYPE_IMMEDIATE && recruitment.ownerId === userId && response === "editReply") {
+    if (
+      (recruitment?.type === OTEBO_TYPE_IMMEDIATE
+        || (recruitment?.type === OTEBO_TYPE_SCHEDULED && recruitment?.sourceType === "button"))
+      && recruitment.ownerId === userId
+      && response === "editReply"
+    ) {
       await cancelButtonOteboRecruitment({ interaction, settings, recruitment });
       return;
     }
@@ -1122,7 +1125,7 @@ export function createRecruitmentFeature(dependencies) {
       lease = await acquireMongoLease(`callwait:${guild.id}`, { leaseMs: 5 * 60 * 1000 });
       if (!lease) return;
       await endOrphanedCallWaitInterests(guild.id, settings?.callWaitPrompt?.messageId);
-      if (settings?.callWaitEnabled !== true) {
+      if (!isCallWaitScheduledEnabled(settings)) {
         const prompt = settings?.callWaitPrompt;
         if (prompt?.messageId) {
           const closing = await transitionCallWaitPrompt({
@@ -1325,10 +1328,10 @@ export function createRecruitmentFeature(dependencies) {
   }
   
   async function sendCallWaitPromptForGuild(guild, settings, { force = false, now = new Date() } = {}) {
-    if (settings?.callWaitEnabled !== true) {
+    if (!isCallWaitScheduledEnabled(settings)) {
       return {
         sent: false,
-        reason: "`/setting callwait call_wait_enabled:true` を設定してください。",
+        reason: "`/setting callwait call_wait_scheduled_enabled:true` を設定してください。",
       };
     }
   
@@ -2819,6 +2822,8 @@ export function createRecruitmentFeature(dependencies) {
     if (!lease) return { settings, creatorId: null, blocked: true };
     try {
       settings = await getGuildSettings(guild.id);
+      // Scheduled (time-designated) recruitments are never merged into a
+      // scheduled-tick start; findActiveButtonOteboRecruitment excludes them.
       const recruitment = findActiveButtonOteboRecruitment(settings);
       if (!recruitment) return { settings, creatorId: null, blocked: false };
       const claimedSettings = await transitionOteboRecruitment({
@@ -3071,7 +3076,7 @@ export function createRecruitmentFeature(dependencies) {
     const pendingNotice = settings?.callWaitPendingNotice;
   
     if (
-      settings?.callWaitEnabled !== true ||
+      !isCallWaitScheduledEnabled(settings) ||
       !pendingNotice ||
       !settings.callWaitRoleId
     ) {
@@ -3643,7 +3648,7 @@ export function createRecruitmentFeature(dependencies) {
   
     const settings = await getGuildSettings(guild.id);
   
-    if (settings?.callWaitEnabled !== true || settings.callWaitPrompt) {
+    if (!isCallWaitScheduledEnabled(settings) || settings.callWaitPrompt) {
       return;
     }
   
@@ -3782,6 +3787,14 @@ export function createRecruitmentFeature(dependencies) {
     return createCallWaitSlotKey(targetAt, getCallWaitIntervalMinutes(settings));
   }
   
+  function isNextJstDay(date, now) {
+    const jstDay = (value) => {
+      const shifted = new Date(value.getTime() + 9 * 60 * 60 * 1000);
+      return `${shifted.getUTCFullYear()}-${shifted.getUTCMonth()}-${shifted.getUTCDate()}`;
+    };
+    return jstDay(date) !== jstDay(now);
+  }
+
   function formatJstTime(date) {
     const jstDate = new Date(date.getTime() + 9 * 60 * 60 * 1000);
     return `${String(jstDate.getUTCHours()).padStart(2, "0")}:${String(
@@ -3803,7 +3816,7 @@ export function createRecruitmentFeature(dependencies) {
     for (let offsetMinutes = 0; offsetMinutes <= 120; offsetMinutes += 15) {
       const targetAt = new Date(first.getTime() + minutesToMs(offsetMinutes));
       options.push({
-        label: formatJstTime(targetAt),
+        label: isNextJstDay(targetAt, now) ? `明日 ${formatJstTime(targetAt)}` : formatJstTime(targetAt),
         value: targetAt.toISOString(),
       });
     }
@@ -3816,7 +3829,6 @@ export function createRecruitmentFeature(dependencies) {
     const timeOptions = createOteboTimeOptions(new Date());
     let selectedTargetAt = draft.targetAt;
     const selectedDuration = normalizeButtonDuration(draft.duration);
-    const selectedMention = draft.mentionBosyu === true ? "yes" : "no";
   
     if (!timeOptions.some((option) => option.value === selectedTargetAt)) {
       selectedTargetAt = timeOptions.defaultTargetAt.toISOString();
@@ -3827,9 +3839,9 @@ export function createRecruitmentFeature(dependencies) {
       new ActionRowBuilder().addComponents(
         new StringSelectMenuBuilder()
           .setCustomId(`${OTEBO_DRAFT_SELECT_CUSTOM_ID}:target_at`)
-          .setPlaceholder("掲載終了時刻")
+          .setPlaceholder("開始時刻")
           .addOptions(timeOptions.map((option) => ({
-            label: option.value === selectedTargetAt ? `掲載終了時刻：${option.label}` : option.label,
+            label: option.value === selectedTargetAt ? `開始時刻：${option.label}` : option.label,
             value: option.value,
             default: option.value === selectedTargetAt,
           }))),
@@ -3842,15 +3854,6 @@ export function createRecruitmentFeature(dependencies) {
             { label: "なし", value: OTEBO_DURATION_NONE, default: selectedDuration === OTEBO_DURATION_NONE },
             { label: "30分", value: OTEBO_DURATION_30, default: selectedDuration === OTEBO_DURATION_30 },
             { label: "1時間", value: OTEBO_DURATION_60, default: selectedDuration === OTEBO_DURATION_60 },
-          ),
-      ),
-      new ActionRowBuilder().addComponents(
-        new StringSelectMenuBuilder()
-          .setCustomId(`${OTEBO_DRAFT_SELECT_CUSTOM_ID}:mention`)
-          .setPlaceholder("@通話へのメンション")
-          .addOptions(
-            { label: "しない", value: "no", default: selectedMention === "no" },
-            { label: "する", value: "yes", default: selectedMention === "yes" },
           ),
       ),
       new ActionRowBuilder().addComponents(
@@ -3877,12 +3880,14 @@ export function createRecruitmentFeature(dependencies) {
       : normalizeButtonDuration(draft.duration) === OTEBO_DURATION_60
         ? "1時間"
         : "なし";
+    const startLabel = Number.isFinite(targetAt.getTime())
+      ? `${isNextJstDay(targetAt, new Date()) ? "明日 " : ""}${formatJstTime(targetAt)}`
+      : "未選択";
     return [
       "ボタン募集の内容を選択してください。",
       "",
-      `掲載終了時刻：${Number.isFinite(targetAt.getTime()) ? formatJstTime(targetAt) : "未選択"}`,
+      `開始時刻：${startLabel}`,
       `予定通話時間：${duration}`,
-      `@通話へのメンション：${draft.mentionBosyu ? "する" : "しない"}`,
       "",
       "ひとことを添える場合は「ひとことを入力して送信」を押してください。",
     ].join("\n");
@@ -3906,10 +3911,10 @@ export function createRecruitmentFeature(dependencies) {
     return {
       guildId,
       userId,
-      type: OTEBO_TYPE_IMMEDIATE,
+      type: OTEBO_TYPE_SCHEDULED,
       targetAt: timeOptions.defaultTargetAt.toISOString(),
       duration: OTEBO_DURATION_NONE,
-      mentionBosyu: false,
+      mentionBosyu: true,
       createdAt: new Date().toISOString(),
     };
   }
@@ -3922,7 +3927,7 @@ export function createRecruitmentFeature(dependencies) {
   function formatOteboOwnerCancelMessage() {
     return [
       "ボタン募集を作成しました。",
-      "募集の取り消しは公開メッセージの「募集を取り消す」から行えます。",
+      "募集の取り消しは公開メッセージの「参加をキャンセル」から行えます（参加予定者が自分だけのとき、募集は終了します）。",
     ].join("\n");
   }
   
@@ -3952,6 +3957,20 @@ export function createRecruitmentFeature(dependencies) {
   }
   
   function createButtonOteboJoinRow(recruitment) {
+    if (recruitment?.type === OTEBO_TYPE_SCHEDULED) {
+      // Scheduled recruitments expose exactly the two participant buttons;
+      // the owner cancels by cancelling their own participation while alone.
+      return new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${OTEBO_JOIN_CUSTOM_ID}:${recruitment.id}`)
+          .setLabel("参加を予定")
+          .setStyle(ButtonStyle.Primary),
+        new ButtonBuilder()
+          .setCustomId(`${OTEBO_MEMBER_CANCEL_CUSTOM_ID}:${recruitment.id}`)
+          .setLabel("参加をキャンセル")
+          .setStyle(ButtonStyle.Secondary),
+      );
+    }
     return new ActionRowBuilder().addComponents(
       new ButtonBuilder()
         .setCustomId(`${OTEBO_JOIN_CUSTOM_ID}:${recruitment.id}`)
@@ -3988,11 +4007,13 @@ export function createRecruitmentFeature(dependencies) {
   
   function formatOteboRecruitmentMessage(recruitment, settings) {
     return formatButtonRecruitmentMessage({
+      startAt: recruitment?.targetAt,
       closingAt: recruitment?.targetAt,
       duration: recruitment?.duration,
       mentionRoleId: settings?.bosyuMentionRoleId,
-      mentionEnabled: recruitment?.mentionBosyu === true,
+      mentionEnabled: true,
       note: recruitment?.note,
+      memberIds: normalizeCallWaitMemberIds(recruitment?.memberIds),
     });
   
   }
@@ -4060,16 +4081,13 @@ export function createRecruitmentFeature(dependencies) {
   }
   
   function shouldMentionBosyuInOteboRecruitment(recruitment, settings) {
-    return Boolean(
-      recruitment?.mentionBosyu &&
-        settings?.bosyuMentionRoleId &&
-        (recruitment.publishedToNotice !== false ||
-          recruitment.channelId === getCallWaitNoticeChannelId(settings)),
-    );
+    // Scheduled button recruitments are posted directly to the recruitment
+    // channel and always mention the bosyu role.
+    return Boolean(recruitment?.mentionBosyu && settings?.bosyuMentionRoleId);
   }
   
   function formatOteboStartNoticeMessage(roleId, recruitment) {
-    return formatButtonSuccessNotice({ roleId, duration: recruitment?.duration, note: recruitment?.note });
+    return formatButtonSuccessNotice({ roleId, duration: recruitment?.duration, note: recruitment?.note, startAt: recruitment?.targetAt });
   
   }
     /* legacy formatting retained below for old records
@@ -4158,10 +4176,19 @@ export function createRecruitmentFeature(dependencies) {
         reason: "call_wait_role と call_wait_notice_channel を設定してください。",
       };
     }
-    if (draft?.mentionBosyu === true && !settings?.bosyuMentionRoleId) {
+    // Mentions are always on for scheduled button recruitments, so the
+    // bosyu mention role is a required setting (spec §5.4 / §10).
+    if (!settings?.bosyuMentionRoleId) {
       return {
         ok: false,
-        reason: "@通話へのメンションを使うには bosyu_mention_role を設定してください。",
+        reason: "bosyu_mention_role を設定してください（募集のメンションに必須です）。",
+      };
+    }
+    const mentionRole = await guild.roles.fetch(settings.bosyuMentionRoleId).catch(() => null);
+    if (!mentionRole || mentionRole.managed || mentionRole.id === guild.id) {
+      return {
+        ok: false,
+        reason: "bosyu_mention_role が見つからないか、メンションに使えないロールです。",
       };
     }
     const noticeChannel = await resolveConfiguredTextChannel(guild, getCallWaitNoticeChannelId(settings));
@@ -4187,7 +4214,7 @@ export function createRecruitmentFeature(dependencies) {
         reason: "call_wait_role が見つからないか、BotのManage Roles権限またはロール階層が不足しています。",
       };
     }
-    return { ok: true, noticeChannel, previewChannel: null, role };
+    return { ok: true, noticeChannel, role, mentionRole };
   
   }
     /* legacy scheduled validation retained below for old records
@@ -4246,6 +4273,35 @@ export function createRecruitmentFeature(dependencies) {
       : {};
   }
   
+  function isCallWaitButtonEnabled(settings) {
+    return typeof settings?.callWaitButtonEnabled === "boolean"
+      ? settings.callWaitButtonEnabled
+      : settings?.callWaitEnabled === true;
+  }
+
+  function isCallWaitScheduledEnabled(settings) {
+    return typeof settings?.callWaitScheduledEnabled === "boolean"
+      ? settings.callWaitScheduledEnabled
+      : settings?.callWaitEnabled === true;
+  }
+
+  // Button-created recruitments are now type "scheduled" (time-designated).
+  // findActiveButtonOteboRecruitment above intentionally keeps excluding the
+  // scheduled type so the 定時募集 merge and the VC-start auto-cancel never
+  // touch them; creation conflicts and the panel gate use this finder.
+  function findActiveScheduledButtonRecruitment(settings) {
+    return Object.values(settings?.oteboRecruitments ?? {}).find((recruitment) => (
+      recruitment
+      && recruitment.type === OTEBO_TYPE_SCHEDULED
+      && recruitment.sourceType === "button"
+      && ["creating", "active", "closing", "success_processing", "success_notified", "cleanup_pending", "published_unconfirmed"].includes(recruitment.status)
+    )) ?? null;
+  }
+
+  function findAnyActiveButtonRecruitment(settings) {
+    return findActiveButtonOteboRecruitment(settings) ?? findActiveScheduledButtonRecruitment(settings);
+  }
+
   function getOteboRecruitment(settings, recruitmentId) {
     const recruitment = getOteboRecruitments(settings)[recruitmentId];
     return recruitment && typeof recruitment === "object" ? recruitment : null;
@@ -4369,13 +4425,23 @@ export function createRecruitmentFeature(dependencies) {
   
       for (const recruitment of Object.values(getOteboRecruitments(settings))) {
         if (recruitment?.status === "publishing") {
-          await transitionOteboRecruitment({
+          // A restart during the repost claim returns the recruitment to
+          // active with the old message still live; timers are re-armed and
+          // the repost is retried only if repostedAt was never persisted.
+          const recoveredSettings = await transitionOteboRecruitment({
             guildId: guild.id,
             recruitmentId: recruitment.id,
             fromStatuses: ["publishing"],
-            toStatus: "published_unconfirmed",
-            patch: { lastError: "Bot restarted while a legacy scheduled publication was processing; automatic resend disabled" },
-          }).catch((error) => console.error(`Failed to mark uncertain legacy otebo publication ${recruitment.id}: ${error.message}`));
+            toStatus: "active",
+            patch: { lastError: "Bot restarted while otebo repost was processing" },
+          }).catch((error) => {
+            console.error(`Failed to recover otebo publishing state ${recruitment.id}: ${error.message}`);
+            return null;
+          });
+          const recovered = recoveredSettings && getOteboRecruitment(recoveredSettings, recruitment.id);
+          if (recovered?.status === "active") {
+            scheduleOteboRecruitmentTimers(guild, recovered);
+          }
           continue;
           /* legacy recovery path intentionally disabled to prevent duplicate notices */
           /*
@@ -4458,7 +4524,7 @@ export function createRecruitmentFeature(dependencies) {
   function scheduleOteboRecruitmentTimers(guild, recruitment) {
     clearOteboRecruitmentTimers(guild.id, recruitment.id);
   
-    if (recruitment?.type !== OTEBO_TYPE_IMMEDIATE) return;
+    if (recruitment?.type !== OTEBO_TYPE_IMMEDIATE && recruitment?.type !== OTEBO_TYPE_SCHEDULED) return;
   
     if (shouldScheduleOteboNoticePublish(recruitment)) {
       const publishAt = getOteboNoticePublishAt(recruitment);
@@ -4496,10 +4562,14 @@ export function createRecruitmentFeature(dependencies) {
   }
   
   function shouldScheduleOteboNoticePublish(recruitment) {
+    // Repost (spec §6): a scheduled recruitment that was created more than
+    // 30 minutes before its start is re-posted once at start-30min.  The
+    // repostAt timestamp is fixed at creation; repostedAt prevents repeats.
     if (
       recruitment?.status !== "active" ||
       recruitment.type !== OTEBO_TYPE_SCHEDULED ||
-      recruitment.publishedToNotice !== false
+      recruitment.repostedAt ||
+      !recruitment.repostAt
     ) {
       return false;
     }
@@ -4510,11 +4580,18 @@ export function createRecruitmentFeature(dependencies) {
     return (
       Number.isFinite(publishAt.getTime()) &&
       Number.isFinite(targetAt.getTime()) &&
-      Date.now() < targetAt.getTime()
+      Date.now() < targetAt.getTime() &&
+      // A repost whose moment passed long ago (e.g. while the bot was down)
+      // is skipped; the deadline flow takes over instead (spec §14).
+      publishAt.getTime() > Date.now() - 5 * 60 * 1000
     );
   }
   
   function getOteboNoticePublishAt(recruitment) {
+    if (recruitment?.repostAt) {
+      return new Date(recruitment.repostAt);
+    }
+
     const targetAt = new Date(recruitment?.targetAt);
   
     if (!Number.isFinite(targetAt.getTime())) {
@@ -4575,7 +4652,7 @@ export function createRecruitmentFeature(dependencies) {
       channelId: noticeChannel.id,
       messageId: null,
       noticeChannelId: noticeChannel.id,
-      publishedToNotice: true,
+      repostedAt: new Date().toISOString(),
       status: "active",
     };
     let message;
@@ -4627,7 +4704,7 @@ export function createRecruitmentFeature(dependencies) {
     }
   
     await deleteOteboRecruitmentMessage(guild, recruitment).catch((error) => {
-      console.error(`Failed to delete obsolete otebo preview message: ${error.message}`);
+      console.error(`Failed to delete obsolete otebo recruitment message after repost: ${error.message}`);
     });
     scheduleOteboRecruitmentTimers(guild, nextRecruitment);
     await sendOteboApplicantLog({
@@ -4729,6 +4806,30 @@ export function createRecruitmentFeature(dependencies) {
     }
   }
   
+  async function sendOteboFailureDms(guild, recruitment, settings) {
+    const content = formatOteboFailureDm({
+      guildName: guild.name,
+      startAt: recruitment?.targetAt,
+    });
+    for (const memberId of normalizeCallWaitMemberIds(recruitment?.memberIds)) {
+      try {
+        const member = await guild.members.fetch(memberId);
+        if (!member || member.user?.bot) continue;
+        const dmChannel = await member.createDM();
+        await dmChannel.send({ content, allowedMentions: { parse: [] } });
+      } catch (error) {
+        // DM failures never block the failure cleanup; they are recorded in
+        // the operational log only (spec §8).
+        await sendOperationalLog({
+          guild,
+          settings,
+          fallbackChannel: null,
+          content: `otebo failure DM failed guild=${guild.id} recruitment=${recruitment?.id} user=${memberId} error=${error.message}`,
+        }).catch(() => null);
+      }
+    }
+  }
+
   async function processOteboDeadline(guildId, recruitmentId) {
     const guild =
       client.guilds.cache.get(guildId) ??
@@ -4789,23 +4890,45 @@ export function createRecruitmentFeature(dependencies) {
         });
         return;
       }
-  
-      await deleteOteboRecruitmentMessage(guild, recruitment).catch(async (error) => {
+
+      // Failure (spec §7/§8): claim the closing transition first so a second
+      // deadline pass cannot double-send the failure DMs, then delete the
+      // message, release the slot, restore the panel and DM every remaining
+      // participant (in practice only the owner can remain).
+      const closing = await transitionOteboRecruitment({
+        guildId: guild.id,
+        recruitmentId,
+        fromStatuses: ["active"],
+        toStatus: "closing",
+        patch: { closedReason: "expired" },
+      });
+      if (!closing) return;
+      const closingRecruitment = getOteboRecruitment(closing, recruitmentId) ?? recruitment;
+      await deleteOteboRecruitmentMessage(guild, closingRecruitment).catch(async (error) => {
         logRecoverableError("Failed to delete expired scheduled recruitment", error);
-        await editOteboRecruitmentMessageClosed(guild, recruitment);
+        await editOteboRecruitmentMessageClosed(guild, closingRecruitment);
       });
       const nextSettings = await deleteOteboRecruitmentState(
         guild.id,
-        settings,
+        closing,
         recruitment.id,
       );
       clearOteboRecruitmentTimers(guild.id, recruitment.id);
+      const slotId = nextSettings?.oteboRecruitmentSlot?.slotId;
+      if (slotId) {
+        await releaseOteboRecruitmentSlot({ guildId: guild.id, slotId, status: "closed", patch: { closedReason: "expired" } })
+          .catch((error) => logRecoverableError("Failed to release expired scheduled recruitment slot", error));
+      }
       await sendOteboApplicantLog({
         guild,
         settings: nextSettings,
         action: "reset",
         memberIds: [],
       });
+      await sendOteboFailureDms(guild, closingRecruitment, nextSettings)
+        .catch((error) => logRecoverableError("Failed to send otebo failure DMs", error));
+      await oteboRecruitmentPanelService.ensureOteboRecruitmentPanel(guild)
+        .catch((error) => logRecoverableError("Failed to restore Otebo panel after scheduled recruitment failure", error));
       return;
     }
   

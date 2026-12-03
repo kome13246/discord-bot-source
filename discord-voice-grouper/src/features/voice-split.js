@@ -5507,14 +5507,14 @@ export function createVoiceSplitFeature(dependencies) {
         `運用ログ: ${settings.logChannelId ? `<#${settings.logChannelId}>` : "未設定"}`,
         "",
         "【定時募集・ボタン募集】",
-        `有効: ${settings.callWaitEnabled === true ? "有効" : "無効"}`,
-        `募集方式: ボタン式`,
+        `定時募集: ${(typeof settings.callWaitScheduledEnabled === "boolean" ? settings.callWaitScheduledEnabled : settings.callWaitEnabled === true) ? "有効" : "無効"}`,
+        `ボタン募集: ${(typeof settings.callWaitButtonEnabled === "boolean" ? settings.callWaitButtonEnabled : settings.callWaitEnabled === true) ? "有効" : "無効"}`,
+        `募集方式: 時間指定（ボタン式）`,
         `通話希望者ロール: ${settings.callWaitRoleId ? `<@&${settings.callWaitRoleId}>` : "未設定"}`,
         `募集作成用チャンネル: ${getCallWaitPromptChannelId(settings) ? `<#${getCallWaitPromptChannelId(settings)}>` : "未設定"}`,
         `常設パネル・集合通知: ${getCallWaitNoticeChannelId(settings) ? `<#${getCallWaitNoticeChannelId(settings)}>` : "未設定"}`,
         `募集通知ロール: ${settings.bosyuMentionRoleId ? `<@&${settings.bosyuMentionRoleId}>` : "未設定"}`,
         `定時募集間隔: ${getCallWaitIntervalMinutes(settings)}分（JST 0:00基準）`,
-        `参加確認キャンセル猶予: ${getOteboQuickConfirmSeconds(settings)}秒`,
       ].join("\n");
     }
   

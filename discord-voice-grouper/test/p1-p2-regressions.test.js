@@ -524,8 +524,8 @@ test("setup確定直前はroleも強制fetchし、型変更されたroleを設�
     now: () => new Date("2026-08-22T00:00:00.000Z"),
   });
   const started = await service.startDraft({ guildId: "guild-1", actorUserId: "admin-1" });
-  await service.selectFeature({ sessionId: started.draft.sessionId, guildId: "guild-1", actorUserId: "admin-1", feature: "callwait", firstStep: "field:callWaitEnabled" });
-  await service.mergePatch({ sessionId: started.draft.sessionId, guildId: "guild-1", actorUserId: "admin-1", patch: { callWaitEnabled: true, callWaitRoleId: "call-role", callWaitPromptChannelId: "prompt", callWaitNoticeChannelId: "notice", bosyuMentionRoleId: "call-role" } });
+  await service.selectFeature({ sessionId: started.draft.sessionId, guildId: "guild-1", actorUserId: "admin-1", feature: "callwait", firstStep: "field:callWaitScheduledEnabled" });
+  await service.mergePatch({ sessionId: started.draft.sessionId, guildId: "guild-1", actorUserId: "admin-1", patch: { callWaitScheduledEnabled: true, callWaitButtonEnabled: true, callWaitRoleId: "call-role", callWaitPromptChannelId: "prompt", callWaitNoticeChannelId: "notice", bosyuMentionRoleId: "call-role" } });
   await service.updateDraft({ sessionId: started.draft.sessionId, guildId: "guild-1", actorUserId: "admin-1", step: "review" });
   await assert.rejects(
     service.commitDraft({ sessionId: started.draft.sessionId, guildId: "guild-1", actorUserId: "admin-1" }),

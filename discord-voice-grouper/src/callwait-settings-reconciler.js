@@ -31,7 +31,12 @@ export function createCallWaitSettingsReconciler({
 
   async function reconcile({ guild, currentSettings = {}, nextSettings = {}, assertLease = null } = {}) {
     const guildId = guild?.id ?? currentSettings?.guildId ?? nextSettings?.guildId;
-    const disabled = nextSettings?.callWaitEnabled !== true;
+    // The reconciler only cleans up 定時募集 runtime state (prompt, pending
+    // notice, follow-ups), so it follows the scheduled switch.  Disabling the
+    // button switch must not close a scheduled prompt, and vice versa.
+    const disabled = (typeof nextSettings?.callWaitScheduledEnabled === "boolean"
+      ? nextSettings.callWaitScheduledEnabled
+      : nextSettings?.callWaitEnabled === true) !== true;
     const promptChannelChanged = Boolean(
       currentSettings?.callWaitPromptChannelId
       && Object.prototype.hasOwnProperty.call(nextSettings ?? {}, "callWaitPromptChannelId")

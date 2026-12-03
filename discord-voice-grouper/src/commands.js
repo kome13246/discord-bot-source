@@ -319,8 +319,14 @@ export const settingCommand = new SlashCommandBuilder()
       .setDescription("通話待機システム設定を保存します")
       .addBooleanOption((option) =>
         option
-          .setName("call_wait_enabled")
-          .setDescription("通話待機システムを有効または無効にする")
+          .setName("call_wait_scheduled_enabled")
+          .setDescription("定時募集を有効または無効にする")
+          .setRequired(false),
+      )
+      .addBooleanOption((option) =>
+        option
+          .setName("call_wait_button_enabled")
+          .setDescription("ボタン募集（時間指定）を有効または無効にする")
           .setRequired(false),
       )
       .addIntegerOption((option) =>
@@ -361,13 +367,6 @@ export const settingCommand = new SlashCommandBuilder()
           .addChannelTypes(ChannelType.GuildCategory)
           .setRequired(false),
       )
-      .addIntegerOption((option) =>
-        option
-        .setName("otebo_quick_confirm_seconds")
-          .setDescription("ボタン募集で参加希望のキャンセルを受け付ける秒数。省略時は30秒")
-          .setMinValue(0)
-          .setRequired(false),
-      ),
   )
   .addSubcommand((subcommand) =>
     subcommand.setName("show").setDescription("現在のBot設定を表示します"),

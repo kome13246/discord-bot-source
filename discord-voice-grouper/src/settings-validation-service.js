@@ -703,12 +703,20 @@ async function validateKokuchi(ctx) {
 
 async function validateCallwait(ctx) {
   const settings = ctx.settings ?? {};
-  if (settings.callWaitEnabled === true) addCheck(ctx, "callwait.enabled", "callwait有効状態", CHECKBOT_STATUSES.OK, "通話待機システムは有効です。", { reason: "enabled" });
-  else {
+  const scheduledEnabled = typeof settings.callWaitScheduledEnabled === "boolean"
+    ? settings.callWaitScheduledEnabled
+    : settings.callWaitEnabled === true;
+  const buttonEnabled = typeof settings.callWaitButtonEnabled === "boolean"
+    ? settings.callWaitButtonEnabled
+    : settings.callWaitEnabled === true;
+  if (scheduledEnabled) addCheck(ctx, "callwait.scheduledEnabled", "定時募集の有効状態", CHECKBOT_STATUSES.OK, "定時募集は有効です。", { reason: "enabled" });
+  else addCheck(ctx, "callwait.scheduledEnabled", "定時募集の有効状態", CHECKBOT_STATUSES.WARNING, "定時募集は無効または未設定です。", { reason: "disabled" });
+  if (buttonEnabled) addCheck(ctx, "callwait.buttonEnabled", "ボタン募集の有効状態", CHECKBOT_STATUSES.OK, "ボタン募集は有効です。", { reason: "enabled" });
+  else addCheck(ctx, "callwait.buttonEnabled", "ボタン募集の有効状態", CHECKBOT_STATUSES.WARNING, "ボタン募集は無効または未設定です。", { reason: "disabled" });
+  if (!scheduledEnabled && !buttonEnabled) {
     // A rollback which disables callwait is safe even when its former
     // dependencies have already been removed.  Keep the explicit warning,
     // but do not turn those intentionally inactive resources into errors.
-    addCheck(ctx, "callwait.enabled", "callwait有効状態", CHECKBOT_STATUSES.WARNING, "通話待機システムは無効または未設定です。", { reason: "disabled" });
     if (ctx.skipDisabledDependencies) {
       addCheck(ctx, "callwait.disabledSafe", "callwait無効化", CHECKBOT_STATUSES.OK, "無効化されたcallwaitの依存先は検査対象外です。", { reason: "disabled-safe" });
       return;
@@ -719,7 +727,7 @@ async function validateCallwait(ctx) {
   await checkChannel(ctx, { key: "callwait.noticeChannel", label: "callwait通知先", id: settings.callWaitNoticeChannelId, kind: "text", permissions: CALLWAIT_NOTICE_PERMISSIONS });
   await checkChannel(ctx, { key: "callwait.voiceCategory", label: "callwait参加確認VCカテゴリ", id: settings.callWaitVoiceCategoryId, kind: "category", permissions: VOICE_READ_PERMISSIONS, required: false });
   if (settings.bosyuMentionRoleId) {
-    await checkRole(ctx, { key: "callwait.mentionRole", label: "callwait募集通知ロール", id: settings.bosyuMentionRoleId, mention: true, required: false });
+    await checkRole(ctx, { key: "callwait.mentionRole", label: "callwait募集通知ロール", id: settings.bosyuMentionRoleId, mention: true, required: buttonEnabled });
     await checkMentionCapability(ctx, {
       key: "callwait.mentionRole",
       label: "callwait募集通知ロール",
@@ -727,7 +735,7 @@ async function validateCallwait(ctx) {
       channelIds: [settings.callWaitNoticeChannelId],
     });
   }
-  else addMissing(ctx, "callwait.mentionRole", "callwait募集通知ロール", "募集通知ロールは未設定です（任意）。");
+  else addMissing(ctx, "callwait.mentionRole", "callwait募集通知ロール", buttonEnabled ? "募集通知ロールは未設定です。" : "募集通知ロールは未設定です（ボタン募集無効時は任意）。");
   const interval = Number(settings.callWaitIntervalMinutes);
   if ([30, 45, 60].includes(interval)) addCheck(ctx, "callwait.interval", "callwait募集間隔", CHECKBOT_STATUSES.OK, `${interval}分を確認しました。`, { reason: "configured" });
   else addCheck(ctx, "callwait.interval", "callwait募集間隔", CHECKBOT_STATUSES.WARNING, "募集間隔が未設定または不正です。", { reason: "invalid" });
