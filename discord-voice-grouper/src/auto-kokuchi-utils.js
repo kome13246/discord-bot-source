@@ -128,13 +128,18 @@ export function classifyAutoKokuchiStart(count) {
 }
 
 /**
- * Builds the failure message body. When exactly one member is waiting, that
- * member's mention is prepended so they notice the event did not start
+ * Builds the failure message body. When a participant role ID is given, that
+ * role's mention is prepended instead of any personal mention: the outcome
+ * is posted to the result channel, which the gathered members can only view
+ * with the participant role, so the role mention is what reaches them.
+ * Without a role ID, when exactly one member is waiting, that member's
+ * mention is prepended so they notice the event did not start
  * (spec §5.5: no forced disconnect). With zero members nothing is prepended.
  */
-export function buildAutoKokuchiFailureMessage(template, { eventAt = null, members = [] } = {}) {
+export function buildAutoKokuchiFailureMessage(template, { eventAt = null, members = [], mentionRoleId = null } = {}) {
   const list = Array.isArray(members) ? members.filter((m) => m?.id) : [];
   const body = formatAutoKokuchiMessage(template, { eventAt, count: list.length });
+  if (mentionRoleId) return `<@&${mentionRoleId}> ${body}`;
   if (list.length === 1) return `<@${list[0].id}> ${body}`;
   return body;
 }

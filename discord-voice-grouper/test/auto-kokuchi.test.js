@@ -96,6 +96,14 @@ test("不成立メッセージ: 残った1人へだけメンションを自動�
   assert.equal(zero, "不成立です（0人）");
 });
 
+test("不成立メッセージ: 参加者ロール指定時は個人メンションではなくロールメンションを付加する", () => {
+  const eventAt = new Date("2026-12-01T12:00:00.000Z");
+  const one = buildAutoKokuchiFailureMessage("不成立です（{count}人）", { eventAt, members: [{ id: "111" }], mentionRoleId: "999" });
+  assert.equal(one, "<@&999> 不成立です（1人）");
+  const zero = buildAutoKokuchiFailureMessage("不成立です（{count}人）", { eventAt, members: [], mentionRoleId: "999" });
+  assert.equal(zero, "<@&999> 不成立です（0人）");
+});
+
 test("管理者予告の固定文面に開催日時が入る", () => {
   const notice = buildAutoKokuchiAdminNotice({ eventAt: new Date("2026-12-01T12:00:00.000Z") });
   assert.match(notice, /定期イベントの告知を行います/);
