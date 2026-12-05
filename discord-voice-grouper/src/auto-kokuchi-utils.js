@@ -274,3 +274,25 @@ export function isWithinAutoKokuchiWindow(announcementAt, now = new Date()) {
   const delta = announcementAt.getTime() - now.getTime();
   return delta > 0 && delta <= AUTO_KOKUCHI_RESERVATION_WINDOW_MS;
 }
+
+/**
+ * Channel fields an unpublished auto reservation must adopt when the
+ * /setting kokuchi destinations change after the reservation was created
+ * (spec §5.6). A reservation freezes targetChannelId / overviewChannelId at
+ * creation time, so a later destination change has to be written back
+ * explicitly; otherwise the announcement keeps going to the old channel.
+ * Returns a patch with only the fields that differ, or null when nothing
+ * needs to change. A destination that is unknown (null) never overwrites
+ * the reservation: the old destination is kept rather than guessed.
+ */
+export function buildAutoKokuchiChannelPatch({ announcementChannelId = null, overviewChannelId = null, reservation = null } = {}) {
+  if (!reservation) return null;
+  const patch = {};
+  if (announcementChannelId && announcementChannelId !== (reservation.targetChannelId ?? null)) {
+    patch.targetChannelId = announcementChannelId;
+  }
+  if (overviewChannelId && overviewChannelId !== (reservation.overviewChannelId ?? null)) {
+    patch.overviewChannelId = overviewChannelId;
+  }
+  return Object.keys(patch).length > 0 ? patch : null;
+}

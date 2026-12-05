@@ -736,8 +736,11 @@ export function createGuildOperationsFeature(dependencies) {
     }, "kokuchi-setting");
     if (!settings) return;
     // Spec §5.6: an event_time change also follows into an unpublished auto
-    // reservation's eventAt. Best-effort only; the save already succeeded.
-    if (parsedEventTime && parsedEventTime !== current.kokuchiEventTime && typeof syncAutoKokuchiReservation === "function") {
+    // reservation's eventAt, and an announcement / overview channel change
+    // follows into its frozen destination channels. Best-effort only; the
+    // save already succeeded.
+    if (typeof syncAutoKokuchiReservation === "function"
+      && ((parsedEventTime && parsedEventTime !== current.kokuchiEventTime) || channel || overviewChannel)) {
       await syncAutoKokuchiReservation(interaction.guild, current, settings).catch((error) => logRecoverableError("Failed to sync auto kokuchi reservation after kokuchi setting change", error));
     }
     await replyOrFollowUp(interaction, {

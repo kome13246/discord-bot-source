@@ -1,6 +1,7 @@
 import {
   AUTO_KOKUCHI_START_CHECK_TYPE,
   buildAutoKokuchiAdminNotice,
+  buildAutoKokuchiChannelPatch,
   buildAutoKokuchiFailureMessage,
   buildKokuchiMentionRoleIds,
   buildNewcomerRoleSnapshot,
@@ -3155,6 +3156,7 @@ export function createKokuchiFeature(dependencies) {
     }
     // event_time lives in /setting kokuchi; keep an unpublished auto
     // reservation's eventAt in step with it.
+    let action = "none";
     if ((previousSettings?.kokuchiEventTime ?? null) !== (nextSettings?.kokuchiEventTime ?? null)) {
       const eventAt = getNextKokuchiEventAt({
         weekday: active.weekday,
@@ -3165,7 +3167,47 @@ export function createKokuchiFeature(dependencies) {
         await KokuchiReservation.updateOne({ _id: active._id, status: "pending" }, { $set: { eventAt } });
       }
     }
-    return { action: "none" };
+    // The announcement / overview destinations also live in /setting
+    // kokuchi, but a reservation froze them into targetChannelId /
+    // overviewChannelId at creation time. Reflect a later change onto the
+    // unpublished auto reservation, or the announcement keeps going to
+    // the old channel even though /setting show displays the new one.
+    const channelPatch = buildAutoKokuchiChannelPatch({
+      announcementChannelId: getKokuchiAnnouncementChannelId(nextSettings),
+      overviewChannelId: nextSettings?.kokuchiOverviewChannelId ?? null,
+      reservation: active,
+    });
+    if (channelPatch) {
+      // Only rewrite the reservation once every new destination is known
+      // to resolve to a sendable channel; otherwise keep the old
+      // destinations and leave a log instead of pointing it nowhere.
+      let channelsUsable = true;
+      for (const channelId of Object.values(channelPatch)) {
+        const channel = await guild.channels.fetch(channelId).catch(() => null);
+        if (!channel?.send) {
+          channelsUsable = false;
+          break;
+        }
+      }
+      if (channelsUsable) {
+        await KokuchiReservation.updateOne({ _id: active._id, status: "pending" }, { $set: channelPatch });
+        action = "updated";
+        await sendOperationalLog({
+          guild,
+          settings: nextSettings,
+          fallbackChannel: null,
+          content: "定期イベント自動化: 告知送信先の変更を作成済みの自動予約へ反映しました。",
+        }).catch((error) => logRecoverableError("Failed to log auto kokuchi channel sync", error));
+      } else {
+        await sendOperationalLog({
+          guild,
+          settings: nextSettings,
+          fallbackChannel: null,
+          content: "定期イベント自動化: 新しい告知送信先を取得できなかったため、作成済みの自動予約への反映をスキップしました。予約は旧送信先のままです。",
+        }).catch((error) => logRecoverableError("Failed to log auto kokuchi channel sync skip", error));
+      }
+    }
+    return { action };
   }
 
   // Spec §5.2: admin pre-notice, sent in place of the reservation reminder
