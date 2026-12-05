@@ -1,6 +1,7 @@
 import {
   AUTO_KOKUCHI_START_CHECK_TYPE,
   buildAutoKokuchiAdminNotice,
+  buildAutoKokuchiChannelPatch,
   buildAutoKokuchiFailureMessage,
   buildKokuchiMentionRoleIds,
   buildNewcomerRoleSnapshot,
@@ -3155,6 +3156,7 @@ export function createKokuchiFeature(dependencies) {
     }
     // event_time lives in /setting kokuchi; keep an unpublished auto
     // reservation's eventAt in step with it.
+    let action = "none";
     if ((previousSettings?.kokuchiEventTime ?? null) !== (nextSettings?.kokuchiEventTime ?? null)) {
       const eventAt = getNextKokuchiEventAt({
         weekday: active.weekday,
@@ -3165,7 +3167,47 @@ export function createKokuchiFeature(dependencies) {
         await KokuchiReservation.updateOne({ _id: active._id, status: "pending" }, { $set: { eventAt } });
       }
     }
-    return { action: "none" };
+    // The announcement / overview destinations also live in /setting
+    // kokuchi, but a reservation froze them into targetChannelId /
+    // overviewChannelId at creation time. Reflect a later change onto the
+    // unpublished auto reservation, or the announcement keeps going to
+    // the old channel even though /setting show displays the new one.
+    const channelPatch = buildAutoKokuchiChannelPatch({
+      announcementChannelId: getKokuchiAnnouncementChannelId(nextSettings),
+      overviewChannelId: nextSettings?.kokuchiOverviewChannelId ?? null,
+      reservation: active,
+    });
+    if (channelPatch) {
+      // Only rewrite the reservation once every new destination is known
+      // to resolve to a sendable channel; otherwise keep the old
+      // destinations and leave a log instead of pointing it nowhere.
+      let channelsUsable = true;
+      for (const channelId of Object.values(channelPatch)) {
+        const channel = await guild.channels.fetch(channelId).catch(() => null);
+        if (!channel?.send) {
+          channelsUsable = false;
+          break;
+        }
+      }
+      if (channelsUsable) {
+        await KokuchiReservation.updateOne({ _id: active._id, status: "pending" }, { $set: channelPatch });
+        action = "updated";
+        await sendOperationalLog({
+          guild,
+          settings: nextSettings,
+          fallbackChannel: null,
+          content: "定期イベント自動化: 告知送信先の変更を作成済みの自動予約へ反映しました。",
+        }).catch((error) => logRecoverableError("Failed to log auto kokuchi channel sync", error));
+      } else {
+        await sendOperationalLog({
+          guild,
+          settings: nextSettings,
+          fallbackChannel: null,
+          content: "定期イベント自動化: 新しい告知送信先を取得できなかったため、作成済みの自動予約への反映をスキップしました。予約は旧送信先のままです。",
+        }).catch((error) => logRecoverableError("Failed to log auto kokuchi channel sync skip", error));
+      }
+    }
+    return { action };
   }
 
   // Spec §5.2: admin pre-notice, sent in place of the reservation reminder
@@ -3411,6 +3453,35 @@ export function createKokuchiFeature(dependencies) {
     return true;
   }
 
+  // Grants the splitvc participant role to the members gathered for an auto
+  // kokuchi start check. The result channel cannot be viewed without this
+  // role, so it is granted before the success/failure messages are sent
+  // there. Members who already hold the role are skipped (their access is
+  // already in place, whatever granted it), and an individual failure is
+  // logged without aborting the start check.
+  async function grantAutoKokuchiParticipantRole({ guild, settings, members, roleId, eventId }) {
+    let granted = 0;
+    let failed = 0;
+    for (const member of members) {
+      if (member.roles?.cache?.has(roleId)) continue;
+      try {
+        await member.roles.add(roleId, "定期イベント自動化: result_channel 閲覧用に参加者ロールを付与");
+        granted += 1;
+      } catch (error) {
+        failed += 1;
+        logRecoverableError(`Failed to grant participant role to ${member.id} for auto kokuchi start check`, error);
+      }
+    }
+    if (failed > 0) {
+      await sendOperationalLog({
+        guild,
+        settings,
+        fallbackChannel: null,
+        content: `定期イベント自動化: 参加者ロールの付与に失敗したメンバーがいます（成功 ${granted}人 / 失敗 ${failed}人、イベントID: ${eventId}）。付与できなかったメンバーは result_channel を閲覧できない可能性があります。`,
+      }).catch(() => null);
+    }
+  }
+
   // Spec §5.4 / §5.5: the start-of-event headcount check.
   async function executeAutoKokuchiStartCheck(actionKey) {
     if (typeof claimAction !== "function") return;
@@ -3452,10 +3523,42 @@ export function createKokuchiFeature(dependencies) {
         textChannel = fallbackId ? await guild.channels.fetch(fallbackId).catch(() => null) : null;
       }
 
+      // /setting auto_kokuchi result_channel: resolved before the outcome
+      // messages so that, when configured and usable, it becomes their
+      // destination as well as the split handler's operation channel (see
+      // the success branch). Without a usable result channel the messages
+      // keep their previous destination.
+      let resultChannel = null;
+      if (settings?.autoKokuchiResultChannelId) {
+        const candidate = await guild.channels.fetch(settings.autoKokuchiResultChannelId).catch(() => null);
+        if (candidate && typeof candidate.send === "function" && !(typeof candidate.isVoiceBased === "function" && candidate.isVoiceBased())) {
+          resultChannel = candidate;
+        } else {
+          await sendOperationalLog({ guild, settings, fallbackChannel: null, content: `定期イベント自動化: result_channel（<#${settings.autoKokuchiResultChannelId}>）を取得できなかったため、従来の送信先でお知らせと振り分けを行います。` }).catch(() => null);
+        }
+      }
+      const messageChannel = resultChannel ?? textChannel;
+
+      // The result channel is only visible to participant-role holders, so
+      // grant the splitvc participant role to everyone in the gathering VC
+      // before either outcome message is sent. The granted role is
+      // intentionally left in place afterwards: on failure the outcome
+      // message would become unreadable if the role were removed right
+      // away, and on success the split session only revokes the grants it
+      // recorded itself, so start-check grants stay either way. Members
+      // already holding the role are skipped, so repeat events never stack
+      // anything up.
+      const participantRoleId = settings?.tempRoleId ?? settings?.participantRoleId ?? null;
+      if (participantRoleId && members.length > 0) {
+        await grantAutoKokuchiParticipantRole({ guild, settings, members, roleId: participantRoleId, eventId });
+      }
+
       if (branch === "failure") {
-        const content = buildAutoKokuchiFailureMessage(settings?.autoKokuchiFailureMessage ?? "本日の定期イベントは、集合VCに集まった人数が2人未満のため不成立となりました。", { eventAt, members });
-        if (textChannel?.send) {
-          await textChannel.send({ content, allowedMentions: { users: members.map((member) => member.id) } });
+        const content = buildAutoKokuchiFailureMessage(settings?.autoKokuchiFailureMessage ?? "本日の定期イベントは、集合VCに集まった人数が2人未満のため不成立となりました。", { eventAt, members, mentionRoleId: participantRoleId });
+        if (messageChannel?.send) {
+          await messageChannel.send(participantRoleId
+            ? { content, allowedMentions: { roles: [participantRoleId] } }
+            : { content, allowedMentions: { users: members.map((member) => member.id) } });
         }
         // NOTE: members are never force-disconnected (spec §5.5 step 4). The
         // mention above is how the remaining member learns of the outcome.
@@ -3470,25 +3573,18 @@ export function createKokuchiFeature(dependencies) {
         return;
       }
 
-      const successContent = formatAutoKokuchiMessage(settings?.autoKokuchiSuccessMessage ?? "定期イベントを開始します。", { eventAt, count: members.length });
-      if (textChannel?.send) {
-        await textChannel.send({ content: successContent, allowedMentions: { parse: [] } });
+      const successBody = formatAutoKokuchiMessage(settings?.autoKokuchiSuccessMessage ?? "定期イベントを開始します。", { eventAt, count: members.length });
+      const successContent = participantRoleId ? `<@&${participantRoleId}> ${successBody}` : successBody;
+      if (messageChannel?.send) {
+        await messageChannel.send({
+          content: successContent,
+          allowedMentions: participantRoleId ? { roles: [participantRoleId] } : { parse: [] },
+        });
       }
-      // /setting auto_kokuchi result_channel: when configured and usable, it
-      // becomes the split handler's operation channel (countdown, results,
-      // and the finish notice that follows the session) and the destination
-      // for handler replies. The success/failure messages above keep their
-      // existing destination. Without a usable result channel everything
-      // falls back to the previous behavior.
-      let operationChannel = null;
-      if (settings?.autoKokuchiResultChannelId) {
-        const candidate = await guild.channels.fetch(settings.autoKokuchiResultChannelId).catch(() => null);
-        if (candidate && typeof candidate.send === "function" && !(typeof candidate.isVoiceBased === "function" && candidate.isVoiceBased())) {
-          operationChannel = candidate;
-        } else {
-          await sendOperationalLog({ guild, settings, fallbackChannel: null, content: `定期イベント自動化: result_channel（<#${settings.autoKokuchiResultChannelId}>）を取得できなかったため、従来の送信先で振り分けを行います。` }).catch(() => null);
-        }
-      }
+      // The result channel resolved above also becomes the split handler's
+      // operation channel (countdown, results, and the finish notice that
+      // follows the session) and the destination for handler replies.
+      const operationChannel = resultChannel;
       const notifyChannel = operationChannel ?? textChannel;
       let splitResult = null;
       if (typeof runAutoSplitVoice === "function") {

@@ -53,18 +53,45 @@ test("runSplitVoice: operationChannel 指定時にアダプタの channel が差
   assert.match(source, /const operationChannel = getSendableChannel\(interaction\);/);
 });
 
-test("開始チェック: result_channel が有効な場合だけ operationChannel として渡し、成功/不成立メッセージの送信先は変えない", async () => {
+test("開始チェック: result_channel が有効な場合は成功/不成立メッセージの送信先にもなり、operationChannel にも渡される", async () => {
   const source = await readFile(new URL("../src/features/kokuchi.js", import.meta.url), "utf8");
   const start = source.indexOf("executeAutoKokuchiStartCheck");
   assert.ok(start >= 0, "executeAutoKokuchiStartCheck must exist");
   const body = source.slice(start, source.indexOf("runAutoKokuchiReservationCheck", start));
   assert.match(body, /settings\?\.autoKokuchiResultChannelId/);
+  // The result channel is resolved before the outcome messages and becomes
+  // their destination; without it the previous textChannel is used.
+  assert.match(body, /const messageChannel = resultChannel \?\? textChannel;/);
+  assert.match(body, /await messageChannel\.send\(\{\s+content: successContent,/);
+  assert.match(body, /await messageChannel\.send\(participantRoleId/);
+  // The split handler wiring is unchanged: the same resolved channel is the
+  // operation channel, with the previous fallback when it is unusable.
+  assert.match(body, /const operationChannel = resultChannel;/);
   assert.match(body, /operationChannel,/);
   assert.match(body, /const notifyChannel = operationChannel \?\? textChannel;/);
-  // Success and failure messages still go to the previously resolved
-  // textChannel (associated text channel / announcement fallback).
-  assert.match(body, /await textChannel\.send\(\{ content: successContent/);
-  assert.match(body, /await textChannel\.send\(\{ content, allowedMentions/);
+});
+
+test("開始チェック: 送信前に参加者ロールを付与し、メンションはロールメンションに統一される", async () => {
+  const source = await readFile(new URL("../src/features/kokuchi.js", import.meta.url), "utf8");
+  const start = source.indexOf("executeAutoKokuchiStartCheck");
+  assert.ok(start >= 0, "executeAutoKokuchiStartCheck must exist");
+  const body = source.slice(start, source.indexOf("runAutoKokuchiReservationCheck", start));
+  // The splitvc participant role (same resolution as settings validation) is
+  // granted to the gathered members before the messages are sent.
+  assert.match(body, /const participantRoleId = settings\?\.tempRoleId \?\? settings\?\.participantRoleId \?\? null;/);
+  assert.match(body, /await grantAutoKokuchiParticipantRole\(\{ guild, settings, members, roleId: participantRoleId, eventId \}\);/);
+  // Failure: role mention replaces the personal mentions.
+  assert.match(body, /mentionRoleId: participantRoleId/);
+  assert.match(body, /allowedMentions: \{ roles: \[participantRoleId\] \}/);
+  // Success: the role mention is prepended to the message body.
+  assert.match(body, /const successContent = participantRoleId \? `<@&\$\{participantRoleId\}> \$\{successBody\}` : successBody;/);
+  // The grant helper skips members who already hold the role and never
+  // disconnects anyone.
+  const helperStart = source.indexOf("grantAutoKokuchiParticipantRole");
+  const helper = source.slice(helperStart, source.indexOf("executeAutoKokuchiStartCheck", helperStart));
+  assert.match(helper, /member\.roles\?\.cache\?\.has\(roleId\)\) continue;/);
+  assert.match(helper, /await member\.roles\.add\(roleId,/);
+  assert.equal(helper.includes(".disconnect("), false);
 });
 
 test("終了通知はセッションの operationChannelId を参照する（差し替えが終了通知まで届く）", async () => {
