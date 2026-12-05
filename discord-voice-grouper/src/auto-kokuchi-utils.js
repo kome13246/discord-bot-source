@@ -128,13 +128,18 @@ export function classifyAutoKokuchiStart(count) {
 }
 
 /**
- * Builds the failure message body. When exactly one member is waiting, that
- * member's mention is prepended so they notice the event did not start
+ * Builds the failure message body. When a participant role ID is given, that
+ * role's mention is prepended instead of any personal mention: the outcome
+ * is posted to the result channel, which the gathered members can only view
+ * with the participant role, so the role mention is what reaches them.
+ * Without a role ID, when exactly one member is waiting, that member's
+ * mention is prepended so they notice the event did not start
  * (spec §5.5: no forced disconnect). With zero members nothing is prepended.
  */
-export function buildAutoKokuchiFailureMessage(template, { eventAt = null, members = [] } = {}) {
+export function buildAutoKokuchiFailureMessage(template, { eventAt = null, members = [], mentionRoleId = null } = {}) {
   const list = Array.isArray(members) ? members.filter((m) => m?.id) : [];
   const body = formatAutoKokuchiMessage(template, { eventAt, count: list.length });
+  if (mentionRoleId) return `<@&${mentionRoleId}> ${body}`;
   if (list.length === 1) return `<@${list[0].id}> ${body}`;
   return body;
 }
@@ -273,4 +278,26 @@ export function isWithinAutoKokuchiWindow(announcementAt, now = new Date()) {
   if (!(announcementAt instanceof Date) || !Number.isFinite(announcementAt.getTime())) return false;
   const delta = announcementAt.getTime() - now.getTime();
   return delta > 0 && delta <= AUTO_KOKUCHI_RESERVATION_WINDOW_MS;
+}
+
+/**
+ * Channel fields an unpublished auto reservation must adopt when the
+ * /setting kokuchi destinations change after the reservation was created
+ * (spec §5.6). A reservation freezes targetChannelId / overviewChannelId at
+ * creation time, so a later destination change has to be written back
+ * explicitly; otherwise the announcement keeps going to the old channel.
+ * Returns a patch with only the fields that differ, or null when nothing
+ * needs to change. A destination that is unknown (null) never overwrites
+ * the reservation: the old destination is kept rather than guessed.
+ */
+export function buildAutoKokuchiChannelPatch({ announcementChannelId = null, overviewChannelId = null, reservation = null } = {}) {
+  if (!reservation) return null;
+  const patch = {};
+  if (announcementChannelId && announcementChannelId !== (reservation.targetChannelId ?? null)) {
+    patch.targetChannelId = announcementChannelId;
+  }
+  if (overviewChannelId && overviewChannelId !== (reservation.overviewChannelId ?? null)) {
+    patch.overviewChannelId = overviewChannelId;
+  }
+  return Object.keys(patch).length > 0 ? patch : null;
 }

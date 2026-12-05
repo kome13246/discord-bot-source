@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   buildAutoKokuchiAdminNotice,
+  buildAutoKokuchiChannelPatch,
   buildAutoKokuchiFailureMessage,
   classifyAutoKokuchiStart,
   formatAutoKokuchiMessage,
@@ -96,6 +97,14 @@ test("不成立メッセージ: 残った1人へだけメンションを自動�
   assert.equal(zero, "不成立です（0人）");
 });
 
+test("不成立メッセージ: 参加者ロール指定時は個人メンションではなくロールメンションを付加する", () => {
+  const eventAt = new Date("2026-12-01T12:00:00.000Z");
+  const one = buildAutoKokuchiFailureMessage("不成立です（{count}人）", { eventAt, members: [{ id: "111" }], mentionRoleId: "999" });
+  assert.equal(one, "<@&999> 不成立です（1人）");
+  const zero = buildAutoKokuchiFailureMessage("不成立です（{count}人）", { eventAt, members: [], mentionRoleId: "999" });
+  assert.equal(zero, "<@&999> 不成立です（0人）");
+});
+
 test("管理者予告の固定文面に開催日時が入る", () => {
   const notice = buildAutoKokuchiAdminNotice({ eventAt: new Date("2026-12-01T12:00:00.000Z") });
   assert.match(notice, /定期イベントの告知を行います/);
@@ -138,6 +147,56 @@ test("/setting auto_kokuchi サブコマンドが登録されている", () => {
   for (const expected of ["enabled", "days", "announce_time", "admin_role", "admin_channel", "success_message", "failure_message"]) {
     assert.ok(optionNames.includes(expected), `missing option ${expected}`);
   }
+});
+
+test("送信先同期パッチ: 予約作成後に変わった告知先・概要先だけを差分として返す", () => {
+  const reservation = { targetChannelId: "100", overviewChannelId: "200" };
+  // 両方変わった場合は両方を更新する。
+  assert.deepEqual(
+    buildAutoKokuchiChannelPatch({ announcementChannelId: "101", overviewChannelId: "201", reservation }),
+    { targetChannelId: "101", overviewChannelId: "201" },
+  );
+  // 告知先だけ変わった場合は告知先だけを更新する。
+  assert.deepEqual(
+    buildAutoKokuchiChannelPatch({ announcementChannelId: "101", overviewChannelId: "200", reservation }),
+    { targetChannelId: "101" },
+  );
+  // 概要先だけ変わった場合は概要先だけを更新する。
+  assert.deepEqual(
+    buildAutoKokuchiChannelPatch({ announcementChannelId: "100", overviewChannelId: "201", reservation }),
+    { overviewChannelId: "201" },
+  );
+  // 変更がなければパッチなし。
+  assert.equal(
+    buildAutoKokuchiChannelPatch({ announcementChannelId: "100", overviewChannelId: "200", reservation }),
+    null,
+  );
+  // 新しい送信先が不明（null）なら、予約の旧送信先を推測で上書きしない。
+  assert.equal(
+    buildAutoKokuchiChannelPatch({ announcementChannelId: null, overviewChannelId: null, reservation }),
+    null,
+  );
+  assert.deepEqual(
+    buildAutoKokuchiChannelPatch({ announcementChannelId: null, overviewChannelId: "201", reservation }),
+    { overviewChannelId: "201" },
+  );
+  // 予約がなければパッチなし。
+  assert.equal(
+    buildAutoKokuchiChannelPatch({ announcementChannelId: "101", overviewChannelId: "201", reservation: null }),
+    null,
+  );
+});
+
+test("送信先同期の配線: syncが送信先変更を未送信の自動予約へ反映し、/setting kokuchiの変更でも呼ばれる", async () => {
+  const source = await readBotImplementationSource();
+  const syncSource = source.slice(source.indexOf("async function syncAutoKokuchiReservation"), source.indexOf("async function sendAutoKokuchiAdminNotice"));
+  assert.match(syncSource, /buildAutoKokuchiChannelPatch/);
+  assert.match(syncSource, /getKokuchiAnnouncementChannelId\(nextSettings\)/);
+  assert.match(syncSource, /status: "pending"/);
+  // /setting kokuchi は開催時刻の変更だけでなく、告知先・概要先の変更でも同期を呼ぶ。
+  const kokuchiSettingSource = source.slice(source.indexOf("async function handleKokuchiSetting"), source.indexOf("async function handleAutoKokuchiSetting"));
+  assert.match(kokuchiSettingSource, /syncAutoKokuchiReservation\(interaction\.guild, current, settings\)/);
+  assert.match(kokuchiSettingSource, /\|\| channel \|\| overviewChannel/);
 });
 
 test("自動化の配線: 復旧タスク・開始チェック・強制切断なしがソースに存在する", async () => {
