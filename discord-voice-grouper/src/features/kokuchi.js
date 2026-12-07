@@ -1000,10 +1000,11 @@ export function createKokuchiFeature(dependencies) {
       return;
     }
   
-    // Weekday-role + newcomer-role mentions (weekday-newcomer-roles spec):
-    // this message no longer uses kokuchiMentionRoleIds. The weekday role
-    // follows the event's weekday, and the newcomer role is added only when
-    // the event belongs to an auto reservation.
+    // Mentions combine the weekday role, the newcomer role, and the
+    // kokuchiMentionRoleIds （告知メンションロール). The weekday role
+    // follows the event's weekday, the newcomer role is added only when
+    // the event belongs to an auto reservation, and the registered
+    // mention roles (e.g. @通話) are always included.
     const reminderReservation = claimed.kokuchiEventId
       ? await KokuchiReservation.findOne({ guildId: guild.id, reservationId: claimed.kokuchiEventId }).lean().catch(() => null)
       : null;
@@ -1931,10 +1932,12 @@ export function createKokuchiFeature(dependencies) {
       expectedRevision: kokuchiEventRevision,
     });
     if (!beforeDiscord.valid) throw new Error("Kokuchi event was canceled before publication.");
-    // Weekday-role + newcomer-role mentions (weekday-newcomer-roles spec):
-    // the mentioned roles follow the event's weekday, and the newcomer role
-    // is added only for publications that belong to an auto reservation.
-    // Manual /kokuchi never mentions (or consumes) the newcomer role.
+    // Mentions combine the weekday role, the newcomer role, and the
+    // kokuchiMentionRoleIds （告知メンションロール): the weekday role
+    // follows the event's weekday, the newcomer role is added only for
+    // publications that belong to an auto reservation (manual /kokuchi
+    // never mentions or consumes it), and the registered mention roles
+    // (e.g. @通話) are always included.
     let publicationSource = null;
     if (kokuchiEventId) {
       publicationSource = await KokuchiReservation.findOne({ guildId: guild.id, reservationId: kokuchiEventId }).lean().catch(() => null);

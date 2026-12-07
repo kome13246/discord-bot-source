@@ -189,12 +189,14 @@ export function normalizeAutoKokuchiRoleId(value) {
 }
 
 /**
- * Builds the ordered, deduplicated role IDs mentioned by a kokuchi message
- * under the weekday-role rules: the weekday role first, then the newcomer
- * role when the caller asks for it (auto publications only; manual /kokuchi
- * never mentions or consumes the newcomer role). Unregistered pieces are
- * simply omitted, so an empty result means the message goes out with no
- * role mention at all.
+ * Builds the ordered, deduplicated role IDs mentioned by a kokuchi message:
+ * the weekday role first, then the newcomer role when the caller asks for
+ * it (auto publications only; manual /kokuchi never mentions or consumes
+ * the newcomer role), then every role registered in kokuchiMentionRoleIds
+ * （告知メンションロール, e.g. the @通話 role), which is mentioned by both
+ * the announcement and the gathering reminder regardless of the weekday.
+ * Unregistered pieces are simply omitted, so an empty result means the
+ * message goes out with no role mention at all.
  */
 export function buildKokuchiMentionRoleIds({ settings = null, weekday = null, includeNewcomer = false } = {}) {
   const roleIds = [];
@@ -203,6 +205,11 @@ export function buildKokuchiMentionRoleIds({ settings = null, weekday = null, in
   if (includeNewcomer) {
     const newcomerRoleId = normalizeAutoKokuchiRoleId(settings?.autoKokuchiNewcomerRoleId);
     if (newcomerRoleId && !roleIds.includes(newcomerRoleId)) roleIds.push(newcomerRoleId);
+  }
+  const mentionRoleIds = Array.isArray(settings?.kokuchiMentionRoleIds) ? settings.kokuchiMentionRoleIds : [];
+  for (const candidate of mentionRoleIds) {
+    const roleId = normalizeAutoKokuchiRoleId(candidate);
+    if (roleId && !roleIds.includes(roleId)) roleIds.push(roleId);
   }
   return roleIds;
 }
