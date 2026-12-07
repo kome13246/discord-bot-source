@@ -69,8 +69,8 @@ test("感想の表示ラベルは質問ごとに分離され、未知の値は�
 
 test("全質問集計と終了通知は感想可否を安全に分岐する", async () => {
   const source = await readSplitSources();
-  assert.match(source, /const renderedQuestions = \["1", "2", "3"\][\s\S]*?\.join\("\\n\\n"\)/);
-  assert.doesNotMatch(source, /\.\.\.\["1", "2", "3"\]\.map\(\(key\) => renderQuestion\(fields\[key\]\)\)\.join/);
+  assert.match(source, /const renderedQuestions = \["1", "2"\][\s\S]*?\.join\("\\n\\n"\)/);
+  assert.doesNotMatch(source, /\.\.\.\["1", "2"\]\.map\(\(key\) => renderQuestion\(fields\[key\]\)\)\.join/);
   assert.match(source, /question !== "all" && !fields\[question\]/);
   assert.match(source, /const finishContent = canReview/);
 });

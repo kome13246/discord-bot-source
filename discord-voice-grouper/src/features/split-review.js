@@ -33,6 +33,23 @@ const PRACTICE_EFFECT_LABELS = {
   some: "すこしはなった",
   little: "あまりならなかった",
 };
+// Questionnaire version 2 (2 questions; the duration question was removed).
+const TALK_AMOUNT_LABELS_V2 = {
+  good: "うまくしゃべれた",
+  fair: "まあまあしゃべれた",
+  almost: "あとすこし...",
+};
+const PRACTICE_EFFECT_LABELS_V2 = {
+  felt: "なった気がする",
+  somewhat: "ある程度はなったと思う",
+  not_much: "あんまりだった...",
+};
+const CURRENT_QUESTIONNAIRE_VERSION = 2;
+const REVIEW_FORM_INTRO = "感想の入力ありがとうございます。この感想は運営に送信されます。\n今後に活かしていくために、遠慮せず送っていただけるとありがたいです.";
+
+function isReviewDraftComplete(draft) {
+  return Boolean(draft?.talkAmount && draft?.practiceEffect);
+}
 
 export function createSplitReviewFeature({
   client,
@@ -68,7 +85,7 @@ export function createSplitReviewFeature({
       ? await SplitReview.find({
         guildId: interaction.guildId,
         splitSessionId: { $in: sessionIds },
-        questionnaireVersion: 1,
+        questionnaireVersion: CURRENT_QUESTIONNAIRE_VERSION,
       }).lean()
       : [];
     const eligibleCount = sessions.reduce(
@@ -93,10 +110,11 @@ export function createSplitReviewFeature({
       ] : []),
     ];
   
+    // 集計は現行アンケート（バージョン2）の2問のみを対象とする。
+    // バージョン1の回答は集計に混ぜず、対象外の質問番号は下の分岐で弾く。
     const fields = {
-      "1": { field: "talkAmount", title: "どれくらい喋れた？", choices: [["much", "かなり話せた"], ["moderate", "そこそこだった"], ["little", "あまり話せなかった"]] },
-      "2": { field: "durationFeeling", title: "時間はどう感じた？", choices: [["long", "少し長かった"], ["just_right", "ちょうどよかった"], ["short", "少し短かった"]] },
-      "3": { field: "practiceEffect", title: "会話の練習になった？", choices: [["much", "かなりなった"], ["some", "すこしはなった"], ["little", "あまりならなかった"]] },
+      "1": { field: "talkAmount", title: "喋ってみてどうだった？", choices: [["good", "うまくしゃべれた"], ["fair", "まあまあしゃべれた"], ["almost", "あとすこし..."]] },
+      "2": { field: "practiceEffect", title: "会話の練習になった？", choices: [["felt", "なった気がする"], ["somewhat", "ある程度はなったと思う"], ["not_much", "あんまりだった..."]] },
     };
   
     const renderQuestion = ({ field, title, choices }) => {
@@ -125,7 +143,7 @@ export function createSplitReviewFeature({
       });
       return;
     }
-    const renderedQuestions = ["1", "2", "3"]
+    const renderedQuestions = ["1", "2"]
       .map((key) => renderQuestion(fields[key]))
       .join("\n\n");
     const content = question === "all"
@@ -141,9 +159,8 @@ export function createSplitReviewFeature({
       .setCustomId(`${SPLIT_REVIEW_SELECT}:${sessionId}:${field}`).setPlaceholder(placeholder)
       .addOptions(options.map((option) => ({ ...option, default: option.value === value }))));
     return [
-      select("talk", "どれくらい喋れた？", [{ label: "かなり話せた", value: "much" }, { label: "そこそこだった", value: "moderate" }, { label: "あまり話せなかった", value: "little" }], draft.talkAmount),
-      select("duration", "時間はどう感じた？", [{ label: "少し長かった", value: "long" }, { label: "ちょうどよかった", value: "just_right" }, { label: "少し短かった", value: "short" }], draft.durationFeeling),
-      select("practice", "会話の練習になった？", [{ label: "かなりなった", value: "much" }, { label: "すこしはなった", value: "some" }, { label: "あまりならなかった", value: "little" }], draft.practiceEffect),
+      select("talk", "喋ってみてどうだった？", [{ label: "うまくしゃべれた", value: "good" }, { label: "まあまあしゃべれた", value: "fair" }, { label: "あとすこし...", value: "almost" }], draft.talkAmount),
+      select("practice", "会話の練習になった？", [{ label: "なった気がする", value: "felt" }, { label: "ある程度はなったと思う", value: "somewhat" }, { label: "あんまりだった...", value: "not_much" }], draft.practiceEffect),
       new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`${SPLIT_REVIEW_SUBMIT}:${sessionId}:comment`).setLabel("コメント付きで送信").setStyle(ButtonStyle.Primary), new ButtonBuilder().setCustomId(`${SPLIT_REVIEW_SUBMIT}:${sessionId}:plain`).setLabel("コメントなしで送信").setStyle(ButtonStyle.Secondary)),
     ];
   }
@@ -177,8 +194,8 @@ export function createSplitReviewFeature({
         splitSessionId: sessionId,
         userId: interaction.user.id,
       }).lean();
-      if (!draft?.talkAmount || !draft?.durationFeeling || !draft?.practiceEffect) {
-        return interaction.reply({ content: "3つの項目をすべて選択してください。", flags: MessageFlags.Ephemeral });
+      if (!isReviewDraftComplete(draft)) {
+        return interaction.reply({ content: "2つの項目をすべて選択してください。", flags: MessageFlags.Ephemeral });
       }
       const modal = new ModalBuilder()
         .setCustomId(`${SPLIT_REVIEW_MODAL}:${sessionId}`)
@@ -209,28 +226,47 @@ export function createSplitReviewFeature({
     }).lean();
     if (isOpenButton) {
       return interaction.reply({
-        content: "感想の入力ありがとうございます。この感想は運営に送信されます。\n今後に活かしていくために、遠慮せず送っていただけるとありがたいです。",
+        content: REVIEW_FORM_INTRO,
         components: splitReviewRows(sessionId, draft),
         flags: MessageFlags.Ephemeral,
       });
     }
-    if (!draft?.talkAmount || !draft?.durationFeeling || !draft?.practiceEffect) {
-      return interaction.editReply({ content: "3つの項目をすべて選択してください。" });
+    if (!isReviewDraftComplete(draft)) {
+      return interaction.editReply({ content: "2つの項目をすべて選択してください。" });
     }
     await submitSplitReview(interaction, checked.session, draft, "");
   }
   async function handleSplitReviewSelect(interaction) {
     const [, sessionId, field] = interaction.customId.split(":");
+    // 終了通知（公開メッセージ）上のメニューでは、公開メッセージ自体を編集せず、
+    // 選択した本人にだけ Ephemeral でフォーム状態を返す。
+    const sessionDoc = await SplitProcessSession.findOne({ sessionId, guildId: interaction.guildId }).lean();
+    const onPublicFormMessage = Boolean(
+      sessionDoc?.finishNoticeMessageId
+      && interaction.message?.id
+      && interaction.message.id === sessionDoc.finishNoticeMessageId,
+    );
     const checked = await getEligibleReviewSession(interaction, sessionId);
-    if (checked.error) return interaction.update({ content: checked.error, components: [] });
-    const key = { talk: "talkAmount", duration: "durationFeeling", practice: "practiceEffect" }[field];
+    if (checked.error) {
+      return onPublicFormMessage
+        ? interaction.reply({ content: checked.error, flags: MessageFlags.Ephemeral })
+        : interaction.update({ content: checked.error, components: [] });
+    }
+    const key = { talk: "talkAmount", practice: "practiceEffect" }[field];
     const draft = await SplitReviewDraft.findOneAndUpdate(
       { guildId: interaction.guildId, splitSessionId: sessionId, userId: interaction.user.id },
       { $set: { [key]: interaction.values[0], updatedAt: new Date(), expiresAt: checked.session.reviewDeadlineAt } },
       { upsert: true, returnDocument: "after", setDefaultsOnInsert: true },
     ).lean();
+    if (onPublicFormMessage) {
+      return interaction.reply({
+        content: REVIEW_FORM_INTRO,
+        components: splitReviewRows(sessionId, draft),
+        flags: MessageFlags.Ephemeral,
+      });
+    }
     await interaction.update({
-      content: "感想の入力ありがとうございます。この感想は運営に送信されます。\n今後に活かしていくために、遠慮せず送っていただけるとありがたいです。",
+      content: REVIEW_FORM_INTRO,
       components: splitReviewRows(sessionId, draft),
     });
   }
@@ -244,8 +280,8 @@ export function createSplitReviewFeature({
       splitSessionId: sessionId,
       userId: interaction.user.id,
     }).lean();
-    if (!draft?.talkAmount || !draft?.durationFeeling || !draft?.practiceEffect) {
-      return interaction.editReply({ content: "3つの項目をすべて選択してください。" });
+    if (!isReviewDraftComplete(draft)) {
+      return interaction.editReply({ content: "2つの項目をすべて選択してください。" });
     }
     await submitSplitReview(
       interaction,
@@ -271,12 +307,13 @@ export function createSplitReviewFeature({
       if (!claimed.reviewChannelId) throw new Error("感想送信先が設定されていません。");
       const channel = await guild.channels.fetch(claimed.reviewChannelId);
       if (!channel?.send) throw new Error("感想送信先チャンネルを使用できません。");
-      const members = claimed.groupMemberIds
-        .filter((id) => id !== claimed.userId)
-        .map((id, index) => `${index + 1}. <@${id}>`)
-        .join("\n") || "（他のメンバーはいません）";
+      // グループメンバーは感想に表示しない（プライバシー配慮）。
+      // 集計・記録用に保存済みの groupMemberIds はそのまま保持する。
+      const answers = claimed.questionnaireVersion >= CURRENT_QUESTIONNAIRE_VERSION
+        ? `喋ってみてどうだった？：${TALK_AMOUNT_LABELS_V2[claimed.talkAmount] ?? "不明"}\n会話の練習になった？：${PRACTICE_EFFECT_LABELS_V2[claimed.practiceEffect] ?? "不明"}`
+        : `どれくらい喋れた？：${TALK_AMOUNT_LABELS[claimed.talkAmount] ?? "不明"}\n時間はどうだった？：${DURATION_FEELING_LABELS[claimed.durationFeeling] ?? "不明"}\n会話の練習になった？：${PRACTICE_EFFECT_LABELS[claimed.practiceEffect] ?? "不明"}`;
       const message = await channel.send({
-        content: `<@${claimed.userId}> さんの感想（${claimed.eventDate}分）\n\nどれくらい喋れた？：${TALK_AMOUNT_LABELS[claimed.talkAmount] ?? "不明"}\n時間はどうだった？：${DURATION_FEELING_LABELS[claimed.durationFeeling] ?? "不明"}\n会話の練習になった？：${PRACTICE_EFFECT_LABELS[claimed.practiceEffect] ?? "不明"}${claimed.comment ? `\n\nコメント：${claimed.comment}` : ""}\n\n<@${claimed.userId}>さんのグループメンバー\n${members}`,
+        content: `<@${claimed.userId}> さんの感想（${claimed.eventDate}分）\n\n${answers}${claimed.comment ? `\n\nコメント：${claimed.comment}` : ""}`,
         allowedMentions: { parse: [] },
       });
       const completed = await SplitReview.updateOne(
@@ -339,7 +376,7 @@ export function createSplitReviewFeature({
       review = await SplitReview.create({
         guildId: interaction.guildId,
         splitSessionId: session.sessionId,
-        questionnaireVersion: 1,
+        questionnaireVersion: CURRENT_QUESTIONNAIRE_VERSION,
         eventStartedAt: session.conversationStartedAt ?? session.createdAt,
         eventDate: jstReviewDate(session.conversationStartedAt ?? session.createdAt),
         userId: interaction.user.id,
@@ -347,7 +384,6 @@ export function createSplitReviewFeature({
         groupNumber: group?.groupNumber,
         groupMemberIds: group?.memberIds ?? [],
         talkAmount: draft.talkAmount,
-        durationFeeling: draft.durationFeeling,
         practiceEffect: draft.practiceEffect,
         comment,
         deliveryStatus: "pending",
@@ -407,5 +443,6 @@ export function createSplitReviewFeature({
     handleSplitReviewSelect,
     handleSplitReviewModal,
     restoreFailedSplitReviewDeliveries,
+    splitReviewRows,
   };
 }

@@ -29,7 +29,6 @@ export function createVoiceSplitFeature(dependencies) {
     PB_CHILD_WAIT_MS,
     PermissionFlagsBits,
     PermissionsBitField,
-    SPLIT_REVIEW_OPEN,
     SUGGESTED_TOPICS,
     SplitProcessSession,
     TextInputBuilder,
@@ -111,6 +110,7 @@ export function createVoiceSplitFeature(dependencies) {
     sendSplitRandomTopicPanels,
     sendSplitStartAnnouncement,
     shuffle,
+    splitReviewRows,
     splitCountdownSessions,
     splitVoiceGuildLocks,
     startSplitGrouping,
@@ -332,6 +332,23 @@ export function createVoiceSplitFeature(dependencies) {
     return Boolean(await KokuchiReservation.exists({ guildId, status: { $in: ["pending", "processing"] }, scheduledAt: { $gte: start, $lt: end } }));
   }
   
+  // 振り分け結果（メンバー名を含む全文）を管理者チャンネルへ送る。
+  // 送信先は auto_kokuchi の管理者チャンネルを優先し、なければ運用ログチャンネル。
+  // 失敗しても振り分け自体は止めない。
+  async function sendGroupingResultToAdminChannel({ guild, settings, content }) {
+    try {
+      const channelId = settings?.autoKokuchiAdminChannelId ?? settings?.logChannelId ?? null;
+      if (!channelId || !guild) return;
+      const channel = await guild.channels.fetch(channelId).catch(() => null);
+      if (!channel?.send) return;
+      for (const chunk of splitMessage(content)) {
+        await channel.send({ content: chunk, allowedMentions: { parse: [] } });
+      }
+    } catch (error) {
+      logRecoverableError("Failed to send grouping result to admin channel", error);
+    }
+  }
+
   async function sendSplitFinishNotice({ guild, session, channelId }) {
     const initialGuard = await getKokuchiActionGuard({
       guildId: guild.id,
@@ -349,18 +366,18 @@ export function createVoiceSplitFeature(dependencies) {
       const me = guild.members.me ?? await guild.members.fetchMe().catch(() => null);
       const permissions = reviewChannel?.permissionsFor?.(me);
       canReview = Boolean(reviewChannel?.isTextBased?.() && permissions?.has(PermissionFlagsBits.ViewChannel) && permissions?.has(PermissionFlagsBits.SendMessages));
-      if (!canReview) await sendOperationalLog({ guild, settings, fallbackChannel: channel, content: "感想ボタンを付けられませんでした：感想送信先が未設定、削除済み、またはBotに閲覧・送信権限がありません。" });
-    } else await sendOperationalLog({ guild, settings, fallbackChannel: channel, content: "感想ボタンを付けられませんでした：感想送信先が未設定です。" });
+      if (!canReview) await sendOperationalLog({ guild, settings, fallbackChannel: channel, content: "感想フォームを付けられませんでした：感想送信先が未設定、削除済み、またはBotに閲覧・送信権限がありません。" });
+    } else await sendOperationalLog({ guild, settings, fallbackChannel: channel, content: "感想フォームを付けられませんでした：感想送信先が未設定です。" });
     const now = new Date(); const waitMs = minutesToMs(getNonNegativeInteger(settings?.roleRemoveWaitMinutes, DEFAULT_ROLE_REMOVE_WAIT_MINUTES));
     await guild.members.fetch().catch(() => null);
     const eligible = session.participantRoleId ? [...(guild.roles.cache.get(session.participantRoleId)?.members?.keys() ?? [])].filter((id) => id !== guild.client.user.id) : [];
     const snapshots = await Promise.all((session.childChannelIds ?? []).map(async (id, index) => { const vc = await guild.channels.fetch(id).catch(() => null); const ids = vc?.members ? [...vc.members.keys()].filter((memberId) => memberId !== guild.client.user.id) : (session.groupSnapshots?.[index]?.memberIds ?? []); return { groupNumber: session.groupSnapshots?.[index]?.groupNumber ?? index + 1, channelId: id, memberIds: ids }; }));
     const finishContent = canReview
-      ? `<@&${session.participantRoleId}> 30分が経過しました！各々のちょうどいいタイミングで解散してください\n\nお時間があれば下のボタンから今回の感想をお聞かせください！\n３０秒ほどで完了するので今後に活かすためにぜひお願いします 🙏`
+      ? `<@&${session.participantRoleId}> 30分が経過しました！各々のちょうどいいタイミングで解散してください\n\nお時間があれば下のメニューから今回の感想をお聞かせください！\n２つの質問に答えるだけなので、今後に活かすためにぜひお願いします 🙏`
       : `<@&${session.participantRoleId}> 30分が経過しました！各々のちょうどいいタイミングで解散してください`;
     const message = await channel.send({
       content: finishContent,
-      components: canReview ? [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`${SPLIT_REVIEW_OPEN}:${session.sessionId}`).setLabel("感想を送る").setStyle(ButtonStyle.Primary))] : [],
+      components: canReview ? splitReviewRows(session.sessionId) : [],
       allowedMentions: { roles: session.participantRoleId ? [session.participantRoleId] : [] },
     });
     const afterDiscord = await getKokuchiActionGuard({
@@ -3555,6 +3572,12 @@ export function createVoiceSplitFeature(dependencies) {
           ? `historyError=${groupingHistoryError.name ?? "Error"}: ${groupingHistoryError.message ?? groupingHistoryError}`
           : "historyError=none",
       ].join("\n"),
+    });
+
+    await sendGroupingResultToAdminChannel({
+      guild: interaction.guild,
+      settings,
+      content: formatResult(sourceChannel, targetMembers.length, groups),
     });
   
     const childChannelIds = new Set();
