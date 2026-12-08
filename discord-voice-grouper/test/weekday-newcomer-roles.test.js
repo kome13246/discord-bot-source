@@ -21,6 +21,8 @@ import { readBotImplementationSource} from "./source-under-test.js";
 const MONDAY_ROLE = "111111111111111111";
 const TUESDAY_ROLE = "222222222222222222";
 const NEWCOMER_ROLE = "333333333333333333";
+const CALL_ROLE = "444444444444444444";
+const EXTRA_MENTION_ROLE = "555555555555555555";
 
 test("曜日別ロールの正規化: 有効なIDだけ残し、未登録の曜日は null になる", () => {
 const normalized = normalizeAutoKokuchiWeekdayRoleIds({ 月: MONDAY_ROLE, 火: TUESDAY_ROLE, 水: "abc", 木: 123});
@@ -87,6 +89,51 @@ autoKokuchiNewcomerRoleId: TUESDAY_ROLE,
 assert.deepEqual(
 buildKokuchiMentionRoleIds({ settings: sameRoleSettings, weekday: "火", includeNewcomer: true}),
 [TUESDAY_ROLE],
+);
+});
+
+test("メンションロールの組み立て: 告知メンションロール（kokuchiMentionRoleIds）が曜日・新規の後ろに付く", () => {
+const settings = {
+autoKokuchiWeekdayRoleIds: { 火: TUESDAY_ROLE},
+autoKokuchiNewcomerRoleId: NEWCOMER_ROLE,
+kokuchiMentionRoleIds: [CALL_ROLE, EXTRA_MENTION_ROLE],
+};
+// Weekday only + mention roles.
+assert.deepEqual(
+buildKokuchiMentionRoleIds({ settings, weekday: "火"}),
+[TUESDAY_ROLE, CALL_ROLE, EXTRA_MENTION_ROLE],
+);
+// Newcomer combined with mention roles: order is weekday, newcomer, mention roles.
+assert.deepEqual(
+buildKokuchiMentionRoleIds({ settings, weekday: "火", includeNewcomer: true}),
+[TUESDAY_ROLE, NEWCOMER_ROLE, CALL_ROLE, EXTRA_MENTION_ROLE],
+);
+// Mention roles are included even when the weekday has no registered role.
+assert.deepEqual(buildKokuchiMentionRoleIds({ settings, weekday: "土"}), [CALL_ROLE, EXTRA_MENTION_ROLE]);
+// Dedupe: a role that is both the weekday role and a mention role appears once.
+const dedupeSettings = {
+autoKokuchiWeekdayRoleIds: { 火: TUESDAY_ROLE},
+autoKokuchiNewcomerRoleId: TUESDAY_ROLE,
+kokuchiMentionRoleIds: [TUESDAY_ROLE, CALL_ROLE, CALL_ROLE],
+};
+assert.deepEqual(
+buildKokuchiMentionRoleIds({ settings: dedupeSettings, weekday: "火", includeNewcomer: true}),
+[TUESDAY_ROLE, CALL_ROLE],
+);
+// Unset / empty mention roles behave exactly as before.
+const noMentionSettings = {
+autoKokuchiWeekdayRoleIds: { 火: TUESDAY_ROLE},
+autoKokuchiNewcomerRoleId: NEWCOMER_ROLE,
+};
+assert.deepEqual(buildKokuchiMentionRoleIds({ settings: noMentionSettings, weekday: "火"}), [TUESDAY_ROLE]);
+assert.deepEqual(
+buildKokuchiMentionRoleIds({ settings: {...noMentionSettings, kokuchiMentionRoleIds: []}, weekday: "火", includeNewcomer: true}),
+[TUESDAY_ROLE, NEWCOMER_ROLE],
+);
+// Invalid entries in kokuchiMentionRoleIds are skipped.
+assert.deepEqual(
+buildKokuchiMentionRoleIds({ settings: { kokuchiMentionRoleIds: ["abc", "", null, CALL_ROLE]}, weekday: "火"}),
+[CALL_ROLE],
 );
 });
 

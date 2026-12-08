@@ -49,8 +49,8 @@ test("集合リマインダーは設定値を使い、送信前に原子的に�
   assert.doesNotMatch(source, /KOKUCHI_GATHERING_REMINDER_VOICE_CHANNEL_ID/);
   assert.match(source, /transitionKokuchiGatheringReminder\(\{[\s\S]*toState: "sending"/);
   assert.match(source, /getGatheringVcUnlockChannelId\(claimed\)/);
-  // Weekday-newcomer-roles spec: mentions are resolved from the event's
-  // weekday, not from the legacy kokuchiMentionRoleIds setting.
+  // Mentions are resolved by buildKokuchiMentionRoleIds from the event's
+  // weekday, the newcomer role, and the kokuchiMentionRoleIds setting.
   assert.match(source, /claimed\.lastKokuchiWeekday/);
   assert.match(source, /buildKokuchiMentionRoleIds/);
 });
