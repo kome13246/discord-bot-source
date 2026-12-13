@@ -18,6 +18,7 @@ export function createKokuchiFeature(dependencies) {
     ActionRowBuilder,
         ButtonBuilder,
         ButtonStyle,
+        DEFAULT_ROLE_REMOVE_WAIT_MINUTES,
         GATHERING_VC_RESTORE_BLOCKING_STATUS_VALUES,
         KOKUCHI_RESERVATION_CANCEL_CUSTOM_ID,
         KokuchiReservation,
@@ -26,7 +27,9 @@ export function createKokuchiFeature(dependencies) {
         PermissionFlagsBits,
         PermissionsBitField,
         SplitProcessSession,
+        VoiceParticipantRoleGrant,
         acquireMongoLease,
+        callWaitRoleRemovalTimers,
         canCloseGatheringVcAfterSplit,
         cancelKokuchiRoleRemovalWait,
         cancelKokuchiScheduledActions,
@@ -77,6 +80,7 @@ export function createKokuchiFeature(dependencies) {
         transitionKokuchiGatheringReminder,
         transitionKokuchiTimedAction,
         scheduleAction,
+        schedulePersistentRoleRemoval,
         claimAction,
         finishAction,
         failAction,
@@ -3461,15 +3465,54 @@ export function createKokuchiFeature(dependencies) {
   // role, so it is granted before the success/failure messages are sent
   // there. Members who already hold the role are skipped (their access is
   // already in place, whatever granted it), and an individual failure is
-  // logged without aborting the start check.
+  // logged without aborting the start check. Each new grant is recorded in
+  // VoiceParticipantRoleGrant (sourceType "auto_kokuchi_start_check") so the
+  // role can be revoked later: on success the records are adopted by the
+  // split session (see adoptStartCheckRoleGrants), otherwise a delayed
+  // removal is scheduled (see scheduleStartCheckRoleRemoval). If recording
+  // fails the grant is rolled back, mirroring the splitvc grant path.
+  // Returns the member IDs that were newly granted the role.
   async function grantAutoKokuchiParticipantRole({ guild, settings, members, roleId, eventId }) {
-    let granted = 0;
+    const grantedMemberIds = [];
     let failed = 0;
     for (const member of members) {
       if (member.roles?.cache?.has(roleId)) continue;
       try {
         await member.roles.add(roleId, "定期イベント自動化: result_channel 閲覧用に参加者ロールを付与");
-        granted += 1;
+        try {
+          await VoiceParticipantRoleGrant.updateOne(
+            {
+              guildId: guild.id,
+              memberId: member.id,
+              roleId,
+              sourceType: "auto_kokuchi_start_check",
+              sourceId: eventId,
+            },
+            {
+              $set: {
+                grantedByBot: true,
+                grantedAt: new Date(),
+                status: "active",
+                removedAt: null,
+                cleanupAt: null,
+              },
+              $setOnInsert: {
+                guildId: guild.id,
+                memberId: member.id,
+                roleId,
+                sourceType: "auto_kokuchi_start_check",
+                sourceId: eventId,
+              },
+            },
+            { upsert: true },
+          );
+        } catch (error) {
+          await member.roles.remove(roleId, "Rollback untracked auto kokuchi start check role").catch((rollbackError) => {
+            console.error(`Failed to roll back untracked auto kokuchi start check role for ${member.id}: ${rollbackError.message}`);
+          });
+          throw error;
+        }
+        grantedMemberIds.push(member.id);
       } catch (error) {
         failed += 1;
         logRecoverableError(`Failed to grant participant role to ${member.id} for auto kokuchi start check`, error);
@@ -3480,9 +3523,63 @@ export function createKokuchiFeature(dependencies) {
         guild,
         settings,
         fallbackChannel: null,
-        content: `定期イベント自動化: 参加者ロールの付与に失敗したメンバーがいます（成功 ${granted}人 / 失敗 ${failed}人、イベントID: ${eventId}）。付与できなかったメンバーは result_channel を閲覧できない可能性があります。`,
+        content: `定期イベント自動化: 参加者ロールの付与に失敗したメンバーがいます（成功 ${grantedMemberIds.length}人 / 失敗 ${failed}人、イベントID: ${eventId}）。付与できなかったメンバーは result_channel を閲覧できない可能性があります。`,
       }).catch(() => null);
     }
+    return grantedMemberIds;
+  }
+
+  // Schedules the delayed revocation of start-check participant-role grants
+  // for the branches where no split session takes them over (event did not
+  // run, or auto split failed). The wait matches the split session's
+  // role-removal wait so the outcome message stays readable for a while.
+  // The payload deliberately carries no kokuchiEventId: the removal must
+  // still run even if the event lifecycle revision moves on.
+  async function scheduleStartCheckRoleRemoval({ guild, settings, roleId, memberIds, eventId }) {
+    if (!roleId || memberIds.length === 0) return;
+    if (typeof schedulePersistentRoleRemoval !== "function") return;
+    const waitMinutes = Number.isInteger(settings?.roleRemoveWaitMinutes) && settings.roleRemoveWaitMinutes >= 0
+      ? settings.roleRemoveWaitMinutes
+      : (DEFAULT_ROLE_REMOVE_WAIT_MINUTES ?? 150);
+    await schedulePersistentRoleRemoval({
+      actionKey: `start-check-role-remove:${eventId}`,
+      type: "split_role_remove",
+      guild,
+      roleId,
+      memberIds,
+      delayMs: waitMinutes * 60 * 1000,
+      timers: callWaitRoleRemovalTimers,
+      payload: { sourceType: "auto_kokuchi_start_check", sourceId: eventId },
+    });
+  }
+
+  // Hands the start-check grants over to the split session created by a
+  // successful auto split: the grant records are re-pointed at the session
+  // and the members join the session's removal targets, so the existing
+  // post-countdown bulk removal revokes them. Returns false when there is
+  // no session to adopt them (caller falls back to a delayed removal).
+  async function adoptStartCheckRoleGrants({ guild, roleId, memberIds, eventId, splitResult }) {
+    const sessionId = splitResult?.sessionId ?? null;
+    if (!sessionId || memberIds.length === 0) return false;
+    const sessionRoleId = splitResult?.session?.participantRoleId ?? null;
+    if (sessionRoleId && sessionRoleId !== roleId) return false;
+    await VoiceParticipantRoleGrant.updateMany(
+      {
+        guildId: guild.id,
+        roleId,
+        sourceType: "auto_kokuchi_start_check",
+        sourceId: eventId,
+        memberId: { $in: memberIds },
+        grantedByBot: true,
+        status: "active",
+      },
+      { $set: { sourceType: "splitvc", sourceId: sessionId } },
+    );
+    await SplitProcessSession.updateOne(
+      { sessionId, guildId: guild.id },
+      { $addToSet: { participantRoleGrantedMemberIds: { $each: memberIds } } },
+    );
+    return true;
   }
 
   // Spec §5.4 / §5.5: the start-of-event headcount check.
@@ -3544,16 +3641,17 @@ export function createKokuchiFeature(dependencies) {
 
       // The result channel is only visible to participant-role holders, so
       // grant the splitvc participant role to everyone in the gathering VC
-      // before either outcome message is sent. The granted role is
-      // intentionally left in place afterwards: on failure the outcome
-      // message would become unreadable if the role were removed right
-      // away, and on success the split session only revokes the grants it
-      // recorded itself, so start-check grants stay either way. Members
-      // already holding the role are skipped, so repeat events never stack
-      // anything up.
+      // before either outcome message is sent. The grants are recorded (see
+      // grantAutoKokuchiParticipantRole) and revoked later: on success they
+      // are adopted by the split session and removed by its post-countdown
+      // bulk removal; on failure (or a failed auto split) a delayed removal
+      // is scheduled so the outcome message stays readable meanwhile.
+      // Members already holding the role are skipped, so repeat events
+      // never stack anything up.
       const participantRoleId = settings?.tempRoleId ?? settings?.participantRoleId ?? null;
+      let startCheckGrantedMemberIds = [];
       if (participantRoleId && members.length > 0) {
-        await grantAutoKokuchiParticipantRole({ guild, settings, members, roleId: participantRoleId, eventId });
+        startCheckGrantedMemberIds = await grantAutoKokuchiParticipantRole({ guild, settings, members, roleId: participantRoleId, eventId });
       }
 
       if (branch === "failure") {
@@ -3572,6 +3670,10 @@ export function createKokuchiFeature(dependencies) {
           fallbackChannel: null,
           content: `定期イベント自動化: 集合VCの人数が${members.length}人だったため不成立とし、集合VCを${closed ? "閉鎖しました" : "閉鎖できませんでした（状態を確認してください）"}。`,
         }).catch(() => null);
+        // No split session will revoke the start-check grants; schedule
+        // their delayed removal so the failure message stays readable.
+        await scheduleStartCheckRoleRemoval({ guild, settings, roleId: participantRoleId, memberIds: startCheckGrantedMemberIds, eventId })
+          .catch((error) => logRecoverableError("Failed to schedule start check role removal", error));
         await finishAction(actionKey);
         return;
       }
@@ -3615,8 +3717,26 @@ export function createKokuchiFeature(dependencies) {
           allowedMentions: { roles: roleId ? [roleId] : [] },
         }).catch(() => null);
         await sendOperationalLog({ guild, settings, fallbackChannel: null, content: `定期イベント自動化: 自動 /splitvc が失敗しました（イベントID: ${eventId}）。手動実行が必要です。` }).catch(() => null);
+        // No split session adopted the start-check grants; schedule their
+        // delayed removal (a manual /splitvc records its own grants).
+        await scheduleStartCheckRoleRemoval({ guild, settings, roleId: participantRoleId, memberIds: startCheckGrantedMemberIds, eventId })
+          .catch((error) => logRecoverableError("Failed to schedule start check role removal", error));
         await failAction(actionKey, "Auto split failed; manual /splitvc required");
         return;
+      }
+      // Hand the start-check grants to the split session so its
+      // post-countdown bulk removal revokes them; fall back to a delayed
+      // removal if there is no session to adopt them.
+      if (startCheckGrantedMemberIds.length > 0) {
+        const adopted = await adoptStartCheckRoleGrants({ guild, roleId: participantRoleId, memberIds: startCheckGrantedMemberIds, eventId, splitResult })
+          .catch((error) => {
+            logRecoverableError("Failed to adopt start check role grants into split session", error);
+            return false;
+          });
+        if (!adopted) {
+          await scheduleStartCheckRoleRemoval({ guild, settings, roleId: participantRoleId, memberIds: startCheckGrantedMemberIds, eventId })
+            .catch((error) => logRecoverableError("Failed to schedule start check role removal", error));
+        }
       }
       await finishAction(actionKey);
     } catch (error) {
