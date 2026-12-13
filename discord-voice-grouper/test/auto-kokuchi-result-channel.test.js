@@ -79,7 +79,7 @@ test("開始チェック: 送信前に参加者ロールを付与し、メンシ
   // The splitvc participant role (same resolution as settings validation) is
   // granted to the gathered members before the messages are sent.
   assert.match(body, /const participantRoleId = settings\?\.tempRoleId \?\? settings\?\.participantRoleId \?\? null;/);
-  assert.match(body, /await grantAutoKokuchiParticipantRole\(\{ guild, settings, members, roleId: participantRoleId, eventId \}\);/);
+  assert.match(body, /startCheckGrantedMemberIds = await grantAutoKokuchiParticipantRole\(\{ guild, settings, members, roleId: participantRoleId, eventId \}\);/);
   // Failure: role mention replaces the personal mentions.
   assert.match(body, /mentionRoleId: participantRoleId/);
   assert.match(body, /allowedMentions: \{ roles: \[participantRoleId\] \}/);
@@ -92,6 +92,83 @@ test("開始チェック: 送信前に参加者ロールを付与し、メンシ
   assert.match(helper, /member\.roles\?\.cache\?\.has\(roleId\)\) continue;/);
   assert.match(helper, /await member\.roles\.add\(roleId,/);
   assert.equal(helper.includes(".disconnect("), false);
+});
+
+test("開始チェック付与: VoiceParticipantRoleGrantに記録し、記録失敗時はロールバックして付与メンバーIDを返す", async () => {
+  const source = await readFile(new URL("../src/features/kokuchi.js", import.meta.url), "utf8");
+  const helperStart = source.indexOf("async function grantAutoKokuchiParticipantRole");
+  assert.ok(helperStart >= 0, "grantAutoKokuchiParticipantRole must exist");
+  const helper = source.slice(helperStart, source.indexOf("async function scheduleStartCheckRoleRemoval", helperStart));
+  // Each new grant is recorded under the start-check source so a later
+  // removal can match it (removeVoiceParticipantRole only revokes recorded
+  // grants).
+  assert.match(helper, /await VoiceParticipantRoleGrant\.updateOne\(/);
+  assert.match(helper, /sourceType: "auto_kokuchi_start_check",\s+sourceId: eventId,/);
+  assert.match(helper, /grantedByBot: true,/);
+  assert.match(helper, /status: "active",/);
+  assert.match(helper, /\{ upsert: true \}/);
+  // Recording failure rolls the Discord grant back instead of leaving an
+  // untracked role behind.
+  assert.match(helper, /await member\.roles\.remove\(roleId, "Rollback untracked auto kokuchi start check role"\)/);
+  // The caller learns who was newly granted (already-holding members are
+  // skipped and never enter the removal targets).
+  assert.match(helper, /grantedMemberIds\.push\(member\.id\);/);
+  assert.match(helper, /return grantedMemberIds;/);
+});
+
+test("開始チェック成功時: grant記録をセッションへ付け替え、解除対象に合流させる", async () => {
+  const source = await readFile(new URL("../src/features/kokuchi.js", import.meta.url), "utf8");
+  const adoptStart = source.indexOf("async function adoptStartCheckRoleGrants");
+  assert.ok(adoptStart >= 0, "adoptStartCheckRoleGrants must exist");
+  const adopt = source.slice(adoptStart, source.indexOf("executeAutoKokuchiStartCheck", adoptStart));
+  // Grant records are re-pointed at the split session...
+  assert.match(adopt, /await VoiceParticipantRoleGrant\.updateMany\(/);
+  assert.match(adopt, /sourceType: "auto_kokuchi_start_check",/);
+  assert.match(adopt, /\{ \$set: \{ sourceType: "splitvc", sourceId: sessionId \} \}/);
+  // ...and the members join the session's recorded removal targets, so the
+  // existing post-countdown bulk removal revokes them.
+  assert.match(adopt, /await SplitProcessSession\.updateOne\(/);
+  assert.match(adopt, /\$addToSet: \{ participantRoleGrantedMemberIds: \{ \$each: memberIds \} \}/);
+  // No session (or a different participant role) means no adoption; the
+  // caller falls back to a delayed removal.
+  assert.match(adopt, /if \(!sessionId \|\| memberIds\.length === 0\) return false;/);
+  const start = source.indexOf("executeAutoKokuchiStartCheck");
+  const body = source.slice(start, source.indexOf("runAutoKokuchiReservationCheck", start));
+  assert.match(body, /const adopted = await adoptStartCheckRoleGrants\(\{ guild, roleId: participantRoleId, memberIds: startCheckGrantedMemberIds, eventId, splitResult \}\)/);
+  assert.match(body, /if \(!adopted\) \{/);
+});
+
+test("開始チェック不成立・自動振り分け失敗時: 遅延解除を予約する（guardに巻き込まれないpayload）", async () => {
+  const source = await readFile(new URL("../src/features/kokuchi.js", import.meta.url), "utf8");
+  const schedStart = source.indexOf("async function scheduleStartCheckRoleRemoval");
+  assert.ok(schedStart >= 0, "scheduleStartCheckRoleRemoval must exist");
+  const sched = source.slice(schedStart, source.indexOf("async function adoptStartCheckRoleGrants", schedStart));
+  assert.match(sched, /actionKey: `start-check-role-remove:\$\{eventId\}`,/);
+  assert.match(sched, /type: "split_role_remove",/);
+  // Wait matches the split session's role-removal wait (default 150 min).
+  assert.match(sched, /settings\?\.roleRemoveWaitMinutes/);
+  assert.match(sched, /DEFAULT_ROLE_REMOVE_WAIT_MINUTES \?\? 150/);
+  assert.match(sched, /delayMs: waitMinutes \* 60 \* 1000,/);
+  assert.match(sched, /timers: callWaitRoleRemovalTimers,/);
+  // Payload identifies the grants by source only; a kokuchiEventId would
+  // let the lifecycle guard cancel the removal itself.
+  assert.match(sched, /payload: \{ sourceType: "auto_kokuchi_start_check", sourceId: eventId \},/);
+  assert.equal(sched.includes("kokuchiEventId"), false);
+  // Both the failure branch and the auto-split-failure branch schedule it.
+  const start = source.indexOf("executeAutoKokuchiStartCheck");
+  const body = source.slice(start, source.indexOf("runAutoKokuchiReservationCheck", start));
+  const scheduleCalls = body.match(/await scheduleStartCheckRoleRemoval\(\{ guild, settings, roleId: participantRoleId, memberIds: startCheckGrantedMemberIds, eventId \}\)/g) ?? [];
+  assert.equal(scheduleCalls.length, 3);
+});
+
+test("bot.js配線: kokuchi featureにgrant記録・遅延解除の依存が渡される", async () => {
+  const source = await readFile(new URL("../src/bot.js", import.meta.url), "utf8");
+  const start = source.indexOf("const kokuchiFeature = createKokuchiFeature({");
+  assert.ok(start >= 0, "kokuchiFeature wiring must exist");
+  const wiring = source.slice(start, source.indexOf("});", start));
+  for (const dep of ["VoiceParticipantRoleGrant", "DEFAULT_ROLE_REMOVE_WAIT_MINUTES", "callWaitRoleRemovalTimers", "schedulePersistentRoleRemoval"]) {
+    assert.match(wiring, new RegExp(`^  ${dep},`, "m"), `missing dependency ${dep}`);
+  }
 });
 
 test("終了通知はセッションの operationChannelId を参照する（差し替えが終了通知まで届く）", async () => {

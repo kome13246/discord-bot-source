@@ -470,6 +470,7 @@ const kokuchiFeature = createKokuchiFeature({
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
+  DEFAULT_ROLE_REMOVE_WAIT_MINUTES,
   GATHERING_VC_RESTORE_BLOCKING_STATUS_VALUES,
   KOKUCHI_RESERVATION_CANCEL_CUSTOM_ID,
   KokuchiReservation,
@@ -478,7 +479,9 @@ const kokuchiFeature = createKokuchiFeature({
   PermissionFlagsBits,
   PermissionsBitField,
   SplitProcessSession,
+  VoiceParticipantRoleGrant,
   acquireMongoLease,
+  callWaitRoleRemovalTimers,
   canCloseGatheringVcAfterSplit,
   cancelKokuchiRoleRemovalWait,
   cancelKokuchiScheduledActions,
@@ -529,6 +532,9 @@ const kokuchiFeature = createKokuchiFeature({
   transitionKokuchiGatheringReminder,
   transitionKokuchiTimedAction,
   scheduleAction,
+  // Hoisted delegating wrapper; only invoked at event time, after
+  // recruitmentFeature exists (same pattern as runAutoSplitVoice below).
+  schedulePersistentRoleRemoval,
   claimAction,
   finishAction,
   failAction,
